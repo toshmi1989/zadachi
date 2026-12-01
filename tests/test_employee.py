@@ -1,4 +1,4 @@
-"""An employee sees their own tasks and changes the status of them, nothing more."""
+"""An employee sees their own tasks and only views them: nothing can be changed by the role «Пользователь»."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -40,51 +40,36 @@ def test_default_is_own_tasks_only(admin, emil):
     from app import db
     assert db.DEFAULT_SETTINGS["users_tasks"] == "own"                                         # the default for a new site (and applied once to an existing one)
     got = emil.get("/api/tasks?size=200&q=EM000").json()
-    assert {t["code"] for t in got["items"]} == {"EM0000", "EM0001"} and all(t["can_edit"] for t in got["items"])
+    assert {t["code"] for t in got["items"]} == {"EM0000", "EM0001"} and not any(t["can_edit"] for t in got["items"])
     other = tid(admin, "EM0002")
     assert emil.get(f"/api/tasks/{other}").status_code == 404                                  # somebody else's task does not exist for them
     assert emil.get("/api/tasks?assignee=0").json()["total"] == 0                              # nor can they ask for the unassigned ones
     assert "EM0002" not in emil.get("/api/tasks.xlsx?q=EM000").text
 
 
-def test_employee_changes_the_status_of_own_task(admin, emil):
+def test_employee_cannot_change_anything_not_even_the_status_of_own_task(admin, emil):
     t = tid(emil, "EM0000")
-    r = emil.patch(f"/api/tasks/{t}", json={"status": "progress"})
-    assert r.status_code == 200 and r.json()["status"] == "progress" and r.json()["changed"] and r.json()["can_edit"]
-    r = emil.patch(f"/api/tasks/{t}", json={"status": "done"}).json()
-    assert r["status"] == "done" and r["done_at"]
-    ev = r["events"][0]
-    assert ev["field"] == "status" and ev["new"] == "Выполнено" and ev["who"] == "Employee Emil"      # the history names who did it
-    assert emil.patch(f"/api/tasks/{t}", json={"status": "todo"}).json()["done_at"] is None            # and it can be taken back
-    assert emil.patch(f"/api/tasks/{t}", json={"status": "todo"}).json()["changed"] is False
-    # the administrator sees it as an edited task: the next Excel import will not overwrite it
-    assert admin.get(f"/api/tasks/{t}").json()["edited"] is True
-
-
-def test_employee_cannot_do_anything_else(admin, emil):
-    t = tid(emil, "EM0001")
-    for body in ({"assignee_id": None}, {"close_date": "2026-12-31"}, {"status": "done", "assignee_id": emil.uid}, {"status": "done", "close_date": "2026-12-02"}):
+    for body in ({"status": "progress"}, {"status": "done"}, {"status": "todo"}, {"status": "info"}, {"status": "bogus"}, {"assignee_id": None}, {"close_date": "2026-12-31"},
+                 {"status": "done", "assignee_id": emil.uid}, {"status": "done", "close_date": "2026-12-02"}):
         assert emil.patch(f"/api/tasks/{t}", json=body).status_code == 403, body
-    assert emil.patch(f"/api/tasks/{t}", json={"status": "info"}).status_code == 403                  # "for information" is the administrator's decision
-    assert emil.patch(f"/api/tasks/{t}", json={"status": "bogus"}).status_code == 403
-    assert emil.patch(f"/api/tasks/{t}", json={}).status_code == 400
-    assert admin.get(f"/api/tasks/{t}").json()["status"] == "todo"                                    # nothing of it got through
+    assert emil.patch(f"/api/tasks/{t}", json={}).status_code == 403
     assert emil.post("/api/tasks/bulk", json={"ids": [t], "status": "done"}).status_code == 403
-    admin.patch(f"/api/tasks/{t}", json={"status": "info"})
-    assert emil.patch(f"/api/tasks/{t}", json={"status": "done"}).status_code == 403                  # a task taken "for information" stays with the administrator
-    admin.patch(f"/api/tasks/{t}", json={"status": "todo"})
+    assert emil.post("/api/tasks", json={"text": "x"}).status_code == 403
+    got = admin.get(f"/api/tasks/{t}").json()
+    assert got["status"] == "todo" and not got["events"]                                               # nothing of it got through: no change in the history either
+    assert emil.get(f"/api/tasks/{t}").json()["can_edit"] is False                                    # the card says it is read-only
 
 
 def test_somebody_elses_task_is_out_of_reach(admin, emil):
     other, free = tid(admin, "EM0002"), tid(admin, "EM0003")
     for t in (other, free):
-        assert emil.patch(f"/api/tasks/{t}", json={"status": "done"}).status_code == 404               # scope "own": it does not exist for them
+        assert emil.patch(f"/api/tasks/{t}", json={"status": "done"}).status_code == 403               # refused whoever's task it is
     assert admin.get(f"/api/tasks/{other}").json()["status"] == "todo"
-    admin.put("/api/settings", json={"users_tasks": "all"})                                           # they may read everything, still edit only their own
+    admin.put("/api/settings", json={"users_tasks": "all"})                                           # they may read everything, edit nothing
     try:
         assert emil.get(f"/api/tasks/{other}").status_code == 200
         r = emil.get(f"/api/tasks?q=EM000&size=200").json()["items"]
-        assert {t["code"]: t["can_edit"] for t in r} == {"EM0000": True, "EM0001": True, "EM0002": False, "EM0003": False}
+        assert {t["code"]: t["can_edit"] for t in r} == {"EM0000": False, "EM0001": False, "EM0002": False, "EM0003": False}
         assert emil.patch(f"/api/tasks/{other}", json={"status": "done"}).status_code == 403
         assert "site" not in emil.get(f"/api/tasks/{other}").json()
     finally:
@@ -107,8 +92,8 @@ def test_administrator_is_unchanged(admin):
     assert admin.patch(f"/api/tasks/{t}", json={"status": "todo"}).status_code == 200
 
 
-def test_the_history_and_the_audit_name_the_employee(admin, emil):
+def test_a_refused_change_leaves_no_trace_in_the_history_or_the_audit(admin, emil):
     t = tid(emil, "EM0000")
+    n = len(admin.get("/api/audit").json()["items"])
     emil.patch(f"/api/tasks/{t}", json={"status": "progress"})
-    last = [a for a in admin.get("/api/audit").json()["items"] if a["action"] == "task.update"][0]
-    assert last["who"] == "Employee Emil" and '"by_role": "user"' in last["details"]
+    assert len(admin.get("/api/audit").json()["items"]) == n and admin.get(f"/api/tasks/{t}").json()["status"] == "todo"

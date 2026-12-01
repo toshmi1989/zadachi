@@ -86,12 +86,12 @@ def test_the_check_can_be_turned_back_on_and_an_overwriting_load_does_it_too(adm
     assert one(admin, "SM0000")["status"] == "todo" and not one(admin, "SM0000")["status_manual"]
 
 
-def test_an_employee_who_marks_their_task_done_locks_it_too(admin):
+def test_an_employee_cannot_mark_their_task_done(admin):
     admin.post("/api/users", json={"name": "Manual Person", "login": "manual.p", "role": "user"})
     uid = [u for u in admin.get("/api/users").json()["items"] if u["login"] == "manual.p"][0]["id"]
     pw = admin.post(f"/api/users/{uid}/password", json={}).json()["password"]
     u = TestClient(app)
     u.post("/login", data={"login": "manual.p", "password": pw})
     t = one(admin, "SM0001")
-    assert u.patch(f"/api/tasks/{t['id']}", json={"status": "done"}).status_code == 200
-    assert one(admin, "SM0001")["status_manual"] is True
+    assert u.patch(f"/api/tasks/{t['id']}", json={"status": "done"}).status_code == 403                    # the employee only views
+    assert one(admin, "SM0001")["status_manual"] is False and one(admin, "SM0001")["status"] != "done"

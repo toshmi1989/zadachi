@@ -214,21 +214,20 @@ def test_employee_sees_the_site_status_of_own_tasks_without_the_official_term(ad
     assert "31.12.2026" not in emp.get(f"/api/tasks/{tid}").text.replace("Срок", "")                           # nowhere else in the card either
     row = [t for t in emp.get("/api/tasks?q=SY0002").json()["items"]][0]
     assert row["site"] and row["site"]["link"] and "31.12.2026" not in json.dumps(row["site"])
-    # the answer to a status change carries it too
-    r = emp.patch(f"/api/tasks/{tid}", json={"status": "progress"}).json()
-    assert r["site"] and "31.12.2026" not in json.dumps(r["site"])
+    assert emp.patch(f"/api/tasks/{tid}", json={"status": "progress"}).status_code == 403                  # the employee only views
 
 
 def test_employee_gets_nothing_about_other_peoples_tasks(admin, key):
-    emp, _ = _employee(admin)
+    emp, emp_uid = _employee(admin)
     other = admin.get("/api/tasks?q=AAA0003").json()["items"][0]["id"]                                         # not theirs
     assert emp.get(f"/api/tasks/{other}").status_code == 404
     admin.put("/api/settings", json={"users_tasks": "all"})                                                    # even when they may read every task
     try:
         got = emp.get(f"/api/tasks/{other}").json()
         assert "site" not in got or got["site"] is None
-        assert all(t["site"] is None or t["can_edit"] for t in emp.get("/api/tasks?size=200").json()["items"] if "site" in t)
-        assert all("site" not in t for t in emp.get("/api/tasks?size=200").json()["items"] if not t["can_edit"])
+        mine = emp.get("/api/tasks?size=200").json()["items"]
+        assert all(t["site"] is None or t["assignee_id"] == emp_uid for t in mine if "site" in t)               # what the site says: only for the tasks that are theirs
+        assert all("site" not in t for t in mine if t["assignee_id"] != emp_uid)
     finally:
         admin.put("/api/settings", json={"users_tasks": "own"})
 

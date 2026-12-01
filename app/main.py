@@ -311,8 +311,8 @@ def api_tasks(request: Request, page: int = 1, size: int = 50):
     try:
         out = tasks.list_tasks(c, filters(request), me(request), scope == "own", limit=size, offset=(max(page, 1) - 1) * size) | {"page": max(page, 1), "size": size}
         for t in out["items"]:
-            t["can_edit"] = me(request)["role"] == "admin" or (me(request)["role"] != "specialist" and t["assignee_id"] == me(request)["id"])
-        ijro.brief(c, [t for t in out["items"] if t["can_edit"]], me(request)["role"] == "admin")
+            t["can_edit"] = me(request)["role"] == "admin"
+        ijro.brief(c, [t for t in out["items"] if me(request)["role"] in auth.STAFF or t["assignee_id"] == me(request)["id"]], me(request)["role"] == "admin")      # what the site says: for the administrator, the specialist and the employee a task belongs to (not the official term)
         return out
     finally:
         c.close()
@@ -352,8 +352,8 @@ def api_task(request: Request, task_id: int, by: str = "close"):
     c = connect()
     try:
         out = tasks.get_task(c, task_id, me(request), scope == "own", "due" if by == "due" else "close")
-        out["can_edit"] = me(request)["role"] == "admin" or (me(request)["role"] != "specialist" and out["assignee_id"] == me(request)["id"])
-        if out["can_edit"]:   # what the site says: for administrators and for the employee a task belongs to (not the official term)
+        out["can_edit"] = me(request)["role"] == "admin"
+        if me(request)["role"] in auth.STAFF or out["assignee_id"] == me(request)["id"]:   # what the site says: for the administrator, the specialist and the employee a task belongs to (not the official term)
             snap = c.execute("SELECT * FROM ijro_snapshots WHERE task_id=?", (task_id,)).fetchone()
             out["site"] = ijro.site_info(snap, out["status"], out["due"], me(request)["role"] == "admin", out.get("status_manual", False)) if snap else None
         return out
@@ -374,36 +374,15 @@ async def _json(request: Request) -> dict:
 EDITABLE = ("assignee_id", "status", "close_date")
 
 
-USER_STATUSES = ("todo", "progress", "done")   # an employee cannot mark a task "for information": that is a decision of the administrator
-
-
 @app.patch("/api/tasks/{task_id}")
 async def api_task_update(request: Request, task_id: int):
     user = me(request)
+    if user["role"] != "admin":
+        bad("Менять задачи может только администратор: остальные роли только просматривают", 403)
     b = await _json(request)
     changes = {k: b[k] for k in EDITABLE if k in b}
     if not changes:
         bad("Нечего менять")
-    if user["role"] == "specialist":
-        bad("Специалист только просматривает задачи: менять их может администратор", 403)
-    elif user["role"] != "admin":
-        # an employee: only the status, only of their own task, only to a status they may set
-        scope = need_tasks(request)
-        c = connect()
-        try:
-            row = c.execute("SELECT assignee_id, status FROM tasks WHERE id=?", (task_id,)).fetchone()
-        finally:
-            c.close()
-        if not row or (scope == "own" and row["assignee_id"] != user["id"]):
-            bad("Задача не найдена", 404)
-        if row["assignee_id"] != user["id"]:
-            bad("Статус можно менять только у своих задач", 403)
-        if set(changes) != {"status"}:
-            bad("Сотрудник может менять только статус своей задачи", 403)
-        if changes["status"] not in USER_STATUSES:
-            bad("Этот статус ставит администратор", 403)
-        if row["status"] == "info":
-            bad("Задача принята к сведению: статус меняет администратор", 403)
     with tx() as c:
         before = c.execute("SELECT assignee_id FROM tasks WHERE id=?", (task_id,)).fetchone()
         changed = tasks.update_task(c, task_id, changes, user["id"])
