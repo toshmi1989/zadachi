@@ -96,6 +96,23 @@ def window_ms() -> int | None:
     return int(datetime.combine(today() - timedelta(days=d), datetime.min.time(), timezone.utc).timestamp() * 1000) if d else None
 
 
+def trim_answers(answers: list[dict], cut: int | None) -> list[dict]:
+    """What is stored of the history: the answers inside the window, and ALWAYS the last answer (of every period of a periodic task), however old: the stage of the task and
+    the Cabinet's removal come from it. Without the window (cut is None) everything is kept."""
+    if cut is None:
+        return answers
+    last: dict = {}
+    for i, a in enumerate(answers):
+        key = a.get("pd")
+        if key not in last or (a.get("at_ms") or 0) >= (answers[last[key]].get("at_ms") or 0):
+            last[key] = i
+    if answers:
+        newest = max(range(len(answers)), key=lambda i: (answers[i].get("at_ms") or 0, i))
+        last["_all"] = newest
+    keep = set(last.values())
+    return [a for i, a in enumerate(answers) if i in keep or not a.get("at_ms") or a["at_ms"] >= cut]
+
+
 def live_answers(snap) -> tuple[list[dict], int]:
     """(the answers inside the window, how many the site has). An answer without a date is kept: nothing says it is old."""
     allv = json.loads(snap["answers"] or "[]")
@@ -162,9 +179,8 @@ def stage_of(snap, due: str | None = None, dates: bool = True) -> dict:
         return base | {"code": "not_found", "n": None, "label": "Не найдена на сайте", "hint": ""}
     periods = json.loads(snap["periods"] or "[]")
     periodic = bool(snap["repeatable"] and periods)
-    scope_all = json.loads(snap["answers"] or "[]")          # everything stored; the answers older than the window do not count for the stage
-    cut = window_ms()
-    answers = [a for a in scope_all if cut is None or not a.get("at_ms") or a["at_ms"] >= cut]
+    scope_all = json.loads(snap["answers"] or "[]")          # everything stored: the window of the history only hides old answers in the card; the stage is read from the LAST answer, however old
+    answers = list(scope_all)
     if periodic:
         # A periodic task has one list of answers for all its periods; each answer carries the term of its period ("pd"). The stage is read from the answers of
         # the period that our deadline stands for. A period that is done is simply done (the site's own status of the period says so).
@@ -385,8 +401,8 @@ SYNC_FIELDS = [
          "Текущий месяц плюс все ещё не выполненные задачи с более ранним сроком: чтобы не потерять давно просроченное, пока оно не закрыто."),
         ("month_next", "Текущий и следующий месяц", "Удобно в конце месяца: следующий уже в работе, а этапы нужны заранее.")]},
     {"key": "history_days", "group": "history", "title": "За какой срок читать и хранить ответы сайта", "kind": "choice", "options": [
-        ("30", "Последний месяц (по умолчанию)", "Читаются и хранятся только ответы за последние 30 дней: в карточке задачи видна свежая история, этап определяется по ней. "
-         "Если последний ответ на сайте старше, задача получает пометку «Нет ответов за последние 30 дн.» (этап не угадывается по старому ответу), а на дашборде попадает в «Другое»."),
+        ("30", "Последний месяц (по умолчанию)", "В карточке задачи видна и хранится история только за последние 30 дней. Последний ответ по задаче (по каждому периоду) хранится всегда, каким бы старым он ни был: "
+         "по нему определяется этап на дашборде (Адлия, Кабинет, Палата ...), поэтому этапы не пропадают через месяц."),
         ("90", "Три месяца", "Для задач, которые долго идут по цепочке согласования. История длиннее, этапов определяется больше."),
         ("0", "Вся история", "Читается и хранится всё, что есть на сайте (до 30 последних ответов). Этап считается по самому свежему ответу, каким бы старым он ни был.")]},
     {"key": "history_groups", "group": "history", "title": "Какие группы задач проверять синхронизацией", "kind": "choice", "options": [
@@ -523,7 +539,7 @@ def job(c, key_id: int, resume: bool = False) -> dict:
     cur = c.execute("INSERT INTO sync_runs(key_id, started_at, expected) VALUES (?,?,?)", (key_id, now(), len(rows)))
     return {"run_id": cur.lastrowid, "outside_scope": outside, "scope": setting("history_scope"), "api_tasks": SECTIONS["api_tasks"], "sections": SECTIONS["sections"],
             "manual_locked": c.execute("SELECT COUNT(*) FROM tasks t WHERE t.status_manual=1 AND t.manual IN (0, 2) AND t.status IN ('todo','progress','done')").fetchone()[0],
-            "parallel": max(1, min(5, int(setting("sync_parallel") or 3))), "answers_days": history_days(), "items": [{"code": r["code"], "section": "government" if r["scope"] == "vm" else by_kind.get(r["kind"], "")} for r in rows]}
+            "parallel": max(1, min(5, int(setting("sync_parallel") or 3))), "answers_days": 0, "history_days": history_days(), "items": [{"code": r["code"], "section": "government" if r["scope"] == "vm" else by_kind.get(r["kind"], "")} for r in rows]}
 
 
 # ---------------------------------------------------------------- mapping of the site's status to ours
@@ -556,7 +572,7 @@ def cabinet_removed(snap) -> bool:
     one in the history: the task is removed from control, i.e. done. (For the President's documents the way goes on to the Chamber of Accounts, so there it is only a step.)"""
     if _opt(snap, "section") != "government" or not snap["found"]:
         return False
-    cur = current_answer(live_answers(snap)[0])
+    cur = current_answer(json.loads(snap["answers"] or "[]"))     # the last answer, however old (the window only shortens the history of the card)
     return bool(cur) and cur["sender_type"] == T_REMOVAL
 
 
@@ -694,14 +710,13 @@ def ingest(c, key_row, body: dict) -> dict:
         cut = window_ms()
         total = max(len(raw_answers), _int(it.get("answers_total")) or 0)
         for a in raw_answers:
-            if cut is not None and _int(a.get("at_ms") if isinstance(a, dict) else None) and a["at_ms"] < cut:
-                continue                  # older than the window: not kept
             if isinstance(a, dict) and _int(a.get("sender_type")) is not None:   # an answer without a type means nothing: skipped
                 text = a.get("text") if isinstance(a.get("text"), str) else ""
                 org = a.get("org") if isinstance(a.get("org"), str) else ""
                 answers.append({"sender_type": _int(a.get("sender_type")), "state": _int(a.get("state")), "at_ms": _int(a.get("at_ms")),
                                 "active": bool(a.get("active")), "text": "" if secret else text[:MAX_TEXT],
                                 "org": "" if secret else " ".join(org.split())[:MAX_ORG], "pd": _int(a.get("pd"))})
+        answers = trim_answers(answers, cut)
         rid = it.get("recipient_id")
         rid = str(rid)[:64] if isinstance(rid, (str, int)) and not isinstance(rid, bool) else ""
         ref = it.get("task_ref")

@@ -1,10 +1,12 @@
 """The history of answers: only the last month is read and kept (a setting). Today in the tests is 2026-11-16."""
 import calendar
 import datetime
+import json
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.db import connect
 from app.main import app
 from test_app import xlsx
 
@@ -43,7 +45,8 @@ def card(admin, code):
 def test_the_setting_and_the_job(admin):
     assert admin.put("/api/settings", json={"sync": {"history_days": "45"}}).status_code == 400
     assert admin.put("/api/settings", json={"sync": {"history_days": "30"}}).status_code == 200
-    assert TestClient(app).get("/api/sync/job", headers=key(admin)).json()["answers_days"] == 30
+    job = TestClient(app).get("/api/sync/job", headers=key(admin)).json()
+    assert job["history_days"] == 30 and job["answers_days"] == 0                                    # the script sends the whole history; the platform keeps the window and the last answer
     assert "history_days" in str(admin.get("/api/settings").json()["sync"])
 
 
@@ -57,15 +60,21 @@ def test_old_answers_are_not_kept_and_the_stage_comes_from_the_recent_ones(admin
     assert s["stage"]["code"] == "moj"                                                              # the stage is read from the recent answer
 
 
-def test_a_task_whose_last_answer_is_older_than_the_window_says_so_and_is_not_guessed(admin):
+def test_a_task_whose_last_answer_is_older_than_the_window_keeps_its_stage(admin):
     h = key(admin)
     TestClient(app).post("/api/sync/ingest", json={"run_id": 0, "items": [snap("HW0001", [ans(10, OLD), ans(25, OLD + 3600000), ans(35, OLD + 7200000)])]}, headers=h)
     s = card(admin, "HW0001")
-    assert s["answers"] == [] and s["answers_total"] == 3
-    assert s["stage"]["code"] == "quiet" and "30" in s["stage"]["label"]
-    # on the dashboard such a task is under «Другое», it is not «Ответ не введён»
+    assert s["answers"] == [] and s["answers_total"] == 3                                             # the history of the card is the last month: nothing to show
+    assert s["stage"]["code"] != "quiet" and s["stage"]["code"] != "none"                              # but the stage comes from the LAST answer, however old
     t = admin.get("/api/tasks?q=HW0001&size=3").json()["items"][0]
-    assert t["id"] in [x["id"] for x in admin.get("/api/tasks?stage=other&status=open&size=200").json()["items"]]
+    assert t["id"] not in [x["id"] for x in admin.get("/api/tasks?stage=other&status=open&size=200").json()["items"]]     # it does not fall under «Другое»
+    c = connect(); stored = json.loads(c.execute("SELECT answers FROM ijro_snapshots WHERE task_id=?", (t["id"],)).fetchone()[0]); c.close()
+    assert len(stored) == 1 and stored[0]["sender_type"] == 35                                         # of the old history only the last answer is kept
+    # a periodic task keeps the last answer of every period
+    periodic = [dict(ans(10, OLD), pd=MS(2026, 6, 30)), dict(ans(25, OLD + 1000), pd=MS(2026, 6, 30)), dict(ans(10, OLD + 5000), pd=MS(2026, 9, 30)), dict(ans(10, NEW), pd=MS(2026, 11, 30))]
+    from app import ijro
+    kept = ijro.trim_answers(periodic, MS(2026, 10, 16))
+    assert [(a["pd"], a["sender_type"]) for a in kept] == [(MS(2026, 6, 30), 25), (MS(2026, 9, 30), 10), (MS(2026, 11, 30), 10)]
 
 
 def test_what_was_stored_before_is_hidden_by_the_window_at_once_and_everything_with_zero(admin):
