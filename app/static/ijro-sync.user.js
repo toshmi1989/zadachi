@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Задачи ⇄ ijro: синхронизация статусов
 // @namespace    zadachi
-// @version      1.8.5
+// @version      1.8.6
 // @description  Читает статусы и ответы по задачам на edo.ijro.uz из вашей уже открытой сессии и передаёт их в платформу «Задачи». Скачивает выгрузки «Hisobot» (только чтение). Ничего не меняет на ijro.
 // @match        https://edo.ijro.uz/*
 // @connect      {{HOST}}
@@ -24,7 +24,7 @@
 (function (root) {
   "use strict";
   const SERVER = "{{ORIGIN}}";
-  const VERSION = "1.8.5";
+  const VERSION = "1.8.6";
 
   /* ───────────── MessagePack (the site speaks it in both directions) ───────────── */
   const te = new TextEncoder(), td = new TextDecoder();
@@ -425,6 +425,8 @@
   /* ───────────── in the browser: hooks, panel ───────────── */
   const W = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
   const state = { id: "", year: new Date().getFullYear(), recipientDb: "", template: null };
+  /* the organization of the person does not change between visits: it is remembered, so a run started on a page that has not asked for the list yet (a card, a freshly opened tab) still knows it */
+  try { if (typeof GM_getValue === "function") state.recipientDb = String(GM_getValue("rdb", "") || ""); } catch (e) { /* only not remembered */ }
   const pageFetch = W.fetch.bind(W);   // the original, taken before the hook below
   const noteHeaders = h => {
     try {
@@ -434,7 +436,7 @@
     } catch (e) { /* the site must never break because of this script */ }
   };
   const noteBody = (url, body) => {
-    const handle = u8 => { try { const o = decode(u8); if (o && typeof o === "object" && !Array.isArray(o) && o.recipient_db_id) { state.recipientDb = o.recipient_db_id; if (/list-by-recipient/.test(url)) state.template = o; } } catch (e) { /* not msgpack */ } };
+    const handle = u8 => { try { const o = decode(u8); if (o && typeof o === "object" && !Array.isArray(o) && o.recipient_db_id) { if (state.recipientDb !== o.recipient_db_id) { state.recipientDb = o.recipient_db_id; try { if (typeof GM_setValue === "function") GM_setValue("rdb", String(o.recipient_db_id)); } catch (e) { /* ignore */ } } if (/list-by-recipient/.test(url)) state.template = o; } } catch (e) { /* not msgpack */ } };
     try {
       if (body instanceof ArrayBuffer) handle(new Uint8Array(body)); else if (ArrayBuffer.isView(body)) handle(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
       else if (body && typeof body.arrayBuffer === "function") body.arrayBuffer().then(b => handle(new Uint8Array(b))).catch(() => {});
