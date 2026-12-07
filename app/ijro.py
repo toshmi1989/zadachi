@@ -523,7 +523,7 @@ def job(c, key_id: int, resume: bool = False) -> dict:
     term is in the current month. The section order for each follows the document kind.
     With resume, what was checked in the last hours is skipped: the run goes on where an interrupted one stopped."""
     cond, args = history_filter()
-    sql = "SELECT t.id, COALESCE(NULLIF(t.site_code, ''), t.code) AS code, t.kind, t.scope FROM tasks t WHERE t.status_manual=0 AND t.org_id=1" + cond      # (the first organization only: the account of the script sees its own lists, the others are loaded by Excel and are never judged by them) a task whose status a person set is not checked
+    sql = "SELECT t.id, COALESCE(NULLIF(t.site_code, ''), t.code) AS code, t.kind, t.scope FROM tasks t WHERE t.status_manual=0" + cond      # every organization: the other organizations are departments of the same ministry, the script reads their cards by the code too. a task whose status a person set is not checked
     if resume:
         from datetime import timedelta
         sql += " AND t.id NOT IN (SELECT task_id FROM ijro_snapshots WHERE checked_at >= ?)"
@@ -534,11 +534,11 @@ def job(c, key_id: int, resume: bool = False) -> dict:
             seen_codes.add(r["code"])
             rows.append(r)
     cond0, args0 = history_filter()
-    outside = c.execute("SELECT COUNT(*) FROM tasks t WHERE t.org_id=1 AND t.manual IN (0, 2) AND t.status_manual=0 AND t.status IN ('todo','progress') AND t.id NOT IN (SELECT t.id FROM tasks t WHERE 1=1" + cond0 + ")", args0).fetchone()[0]
+    outside = c.execute("SELECT COUNT(*) FROM tasks t WHERE t.manual IN (0, 2) AND t.status_manual=0 AND t.status IN ('todo','progress') AND t.id NOT IN (SELECT t.id FROM tasks t WHERE 1=1" + cond0 + ")", args0).fetchone()[0]
     by_kind = {k: s["id"] for s in SECTIONS["sections"] for k in s["kinds"]}
     cur = c.execute("INSERT INTO sync_runs(key_id, started_at, expected) VALUES (?,?,?)", (key_id, now(), len(rows)))
     return {"run_id": cur.lastrowid, "outside_scope": outside, "scope": setting("history_scope"), "api_tasks": SECTIONS["api_tasks"], "sections": SECTIONS["sections"],
-            "manual_locked": c.execute("SELECT COUNT(*) FROM tasks t WHERE t.org_id=1 AND t.status_manual=1 AND t.manual IN (0, 2) AND t.status IN ('todo','progress','done')").fetchone()[0],
+            "manual_locked": c.execute("SELECT COUNT(*) FROM tasks t WHERE t.status_manual=1 AND t.manual IN (0, 2) AND t.status IN ('todo','progress','done')").fetchone()[0],
             "parallel": max(1, min(5, int(setting("sync_parallel") or 3))), "answers_days": 0, "history_days": history_days(), "items": [{"code": r["code"], "section": "government" if r["scope"] == "vm" else by_kind.get(r["kind"], "")} for r in rows]}
 
 

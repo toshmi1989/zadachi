@@ -108,11 +108,18 @@ def test_a_replace_load_only_takes_off_the_tasks_of_its_own_organization(admin):
     assert admin.get("/api/tasks?q=OR0103&status=all&org=2").json()["total"] == 1
 
 
-def test_the_synchronisation_and_the_ministry_report_are_of_the_first_organization(admin):
+def test_the_synchronisation_reads_every_organization_and_the_ministry_report_is_the_first_ones(admin):
     h = {"authorization": "Bearer " + admin.post("/api/sync/keys", json={"name": "orgs"}).json()["key"]}
     job = TestClient(app).get("/api/sync/job", headers=h).json()
     codes = {i["code"] for i in job["items"]}
-    assert "OR0103" not in codes and ("OR0001" in codes or "OR0002" in codes or "OR0003" in codes)           # the script reads the first organization's tasks only
+    assert "OR0103" in codes and ("OR0001" in codes or "OR0002" in codes or "OR0003" in codes)               # the script reads the cards of every organization (their stages come from it)
+    snap = {"code": "OR0103", "found": True, "section": "president", "recipient_id": "r-or", "status": 0, "is_done": False, "answers_loaded": True, "answers_total": 1,
+            "answers": [{"sender_type": 10, "state": 1, "at_ms": 1764000000000, "active": False, "text": "Ответ", "org": "Орган", "pd": None}]}
+    assert TestClient(app).post("/api/sync/ingest", json={"run_id": 0, "items": [snap]}, headers=h).status_code == 200
+    two = admin.get("/api/tasks?q=OR0103&status=all&org=2").json()["items"][0]
+    assert admin.get(f"/api/tasks/{two['id']}").json()["site"]["stage"]["code"] == "moj"                         # the stage of a task of another organization
+    d = admin.get("/api/dashboard").json()["orgs"]["rows"]
+    assert [r for r in d if r["id"] == 2][0]["stages"].get("moj", 0) >= 1                                       # ... is in its row of the dashboard
     rep = admin.get("/api/report.xlsx")
     assert rep.status_code == 200
 
