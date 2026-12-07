@@ -148,7 +148,7 @@ routes.dashboard = async function (page, params) {
     if (!O) { box.hidden = true; box.innerHTML = ""; return; }
     box.hidden = false;
     const oname = r => `${r.num} · ${r.name}`;
-    const nameCell2 = r => `<td><div class="um-n"><span class="chev off"></span><button type="button" class="pname" data-o="${r.id}" data-tip="<b>${esc(oname(r))}</b>Открыть все задачи организации"><span>${esc(oname(r))}</span></button><small class="rt">${esc(r.head || "")}</small></div></td>`;
+    const nameCell2 = r => `<td><div class="um-n"><span class="chev off"></span><button type="button" class="pname" data-o="${r.id}" data-tip="<b>${esc(oname(r))}</b>${r.head ? esc(r.head) + "<br>" : ""}Открыть все задачи организации"><span>${esc(oname(r))}</span></button><small class="rt">${esc(r.head || "")}</small></div></td>`;
     const hasNo = O.rows.some(r => r.nodate.done + r.nodate.open > 0);
     let head, line;
     if (st.view === "months") {
