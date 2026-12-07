@@ -652,3 +652,15 @@ table.dbt{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;
 .cl-count{margin:2px 0 14px;padding:10px 12px;border-radius:10px;background:var(--surface-2);color:var(--text-2);font-size:14px}.cl-count b{color:var(--c-overdue,#c0392b)}
 .modal.wide{width:min(720px,calc(100vw - 24px))}.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}.fgrid .fld{min-width:0}
 @media (max-width:620px){.fgrid{grid-template-columns:1fr}}
+/* the table of the other organizations is compact: it must fit the card without a sideways scroll in every tab */
+#d-orgtable{min-width:0}
+#d-orgtable th{padding:9px 6px;font-size:10.5px;letter-spacing:.03em}
+#d-orgtable td{padding:8px 6px}
+#d-orgtable th:first-child,#d-orgtable td:first-child{min-width:170px;max-width:230px;width:210px}
+#d-orgtable td.dc{min-width:0}
+#d-orgtable .um-n{min-width:0;max-width:none;flex-wrap:wrap;align-items:flex-start}
+#d-orgtable .um-n .chev{display:none}
+#d-orgtable .pname{white-space:normal;line-height:1.25}
+#d-orgtable .rt{display:block;width:100%;margin:2px 0 0;padding:0;white-space:normal;font-size:11.5px}
+#d-orgtable .cl{gap:4px;margin-bottom:4px}#d-orgtable .pc{font-size:14px}#d-orgtable .of{font-size:10.5px}
+#d-orgtable .cnt{gap:4px;margin-top:5px}
