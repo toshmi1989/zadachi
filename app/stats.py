@@ -99,6 +99,8 @@ def dashboard(c, by: str = "close", period: str = "", scope: str = "main", with_
                           WHERE t.status != 'gone' AND t.scope=? AND t.org_id=1""", (scope,)).fetchall():
         _tally(own[r["unit_id"] if r["unit_id"] in ids else 0], r, eff_by, period, today_s, stage, st)
     months, every_month, kinds_seen, no_term = st["months"], st["every"], st["kinds"], st["no_term"]
+    o1 = c.execute("SELECT id, num, name, head FROM orgs WHERE id=1").fetchone()                  # the first organization: its name is the title of the total row of the table of departments
+    org_one = dict(o1) if o1 else {"id": 1, "num": 1, "name": "Весь департамент", "head": ""}
     orgs_out = None
     if with_orgs:
         orgs = c.execute("SELECT id, num, name, head FROM orgs WHERE active=1 AND id != 1 ORDER BY sort, id").fetchall()
@@ -131,4 +133,4 @@ def dashboard(c, by: str = "close", period: str = "", scope: str = "main", with_
             "stages": [{"key": k, "label": label, "hint": hint} for k, label, hint in STAGE_COLS],
             "totals": {"done": t["done"], "open": t["open"], "over": t["over"], "info": t["info"], "total": t["done"] + t["open"] + t["info"]},
             "rows": rows, "none": {"id": 0, "num": "", "name": "Без отдела", "parent_id": None, "level": 0, **none} if has_none else None,
-            "total": total, "orgs": orgs_out}
+            "total": total, "orgs": orgs_out, "org": org_one}

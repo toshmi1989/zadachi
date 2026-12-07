@@ -36,6 +36,14 @@ def test_the_six_organizations_are_there_and_the_first_is_the_department(admin):
     assert orgs[1]["head"] == "С.Усмонов"
 
 
+def test_the_total_row_of_the_table_of_departments_is_named_after_the_first_organization(admin):
+    d = admin.get("/api/dashboard").json()
+    assert d["org"]["id"] == 1 and d["org"]["name"].startswith("Даволаш-профилактика") and d["org"]["head"] == "М.Каримов"
+    assert admin.put("/api/orgs/1", json={"name": "Другое название", "head": "М.Каримов"}).status_code == 200
+    assert admin.get("/api/dashboard").json()["org"]["name"] == "Другое название"                     # it follows the name that is set in Settings
+    assert admin.put("/api/orgs/1", json={"name": d["org"]["name"], "head": d["org"]["head"]}).status_code == 200
+
+
 def test_the_names_of_the_organizations_can_be_changed_by_the_administrator_only(admin):
     orgs = admin.get("/api/meta").json()["orgs"]
     assert admin.put("/api/orgs/3", json={"name": "Санэпидқўмита (тест)", "head": "Б.Юсупалиев"}).status_code == 200

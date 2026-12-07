@@ -664,3 +664,7 @@ table.dbt{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;
 #d-orgtable .rt{display:block;width:100%;margin:2px 0 0;padding:0;white-space:normal;font-size:11.5px}
 #d-orgtable .cl{gap:4px;margin-bottom:4px}#d-orgtable .pc{font-size:14px}#d-orgtable .of{font-size:10.5px}
 #d-orgtable .cnt{gap:4px;margin-top:5px}
+/* the total row is named after the first organization: the whole name is shown (it is long), the head under it */
+#d-table tr.total .pname span{-webkit-line-clamp:unset;display:block;overflow:visible}
+#d-table tr.total .um-n{flex-wrap:wrap}
+#d-table tr.total .rt{display:block;width:100%;margin:2px 0 0;padding:0;white-space:normal}

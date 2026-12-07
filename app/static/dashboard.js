@@ -32,6 +32,7 @@ routes.dashboard = async function (page, params) {
     const y = period.slice(0, 4); period = (d.periods || []).some(m => m.startsWith(y)) ? y : ""; d = await api(url());
   }
   let T = d.totals;
+  const org1 = { get name() { return (d.org && d.org.name) || "Весь департамент"; }, get head() { return (d.org && d.org.head) || ""; } };      // the title of the total row: the first organization
   const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
   const monthShort = ym => MON[+ym.slice(5, 7) - 1] + " " + ym.slice(0, 4);
   const curYm = d.today.slice(0, 7);
@@ -116,7 +117,7 @@ routes.dashboard = async function (page, params) {
     return `<td class="dc${extra}" data-tip="${esc(tip)}: выполнено ${done} из ${n} (${p}%)"><span class="cl"><b class="pc">${p}%</b><span class="of">из ${n}</span></span>${bar([[done, "ok"], [open, "no"]])}<span class="cnt">${chip(done, "ok", { ...a, st: "done" })}${chip(open, "no", { ...a, st: "open" }, v && v.over != null ? openTip(tip, open, v.over) : "")}</span></td>`;
   }
   function nameCell(r, total) {
-    if (total) return `<td><div class="um-n"><span class="chev off"></span><button type="button" class="pname" data-u=""><span><b>Весь департамент</b></span></button></div></td>`;
+    if (total) return `<td><div class="um-n"><span class="chev off"></span><button type="button" class="pname" data-u=""><span><b>${esc(org1.name)}</b></span></button>${org1.head ? `<small class="rt">${esc(org1.head)}</small>` : ""}</div></td>`;
     const kids = !r.level && r.id && hasKids(r.id), open = !st.collapsed.has(r.id), lbl = r.id ? unitLabel(r) : r.name;
     return `<td><div class="um-n"><button type="button" class="chev${kids ? "" : " off"}${open ? " open" : ""}" data-chev="${r.id}" aria-label="Свернуть или развернуть">${icon("chev")}</button><button type="button" class="pname" data-u="${r.id}" data-tip="<b>${esc(lbl)}</b>Открыть все задачи отдела"><span>${esc(lbl)}</span></button><small class="rt">${worked(r) ? worked(r) + " " + plural(worked(r), "задача", "задачи", "задач") : ""}</small></div></td>`;
   }
@@ -130,7 +131,7 @@ routes.dashboard = async function (page, params) {
     return all.filter(r => (st.empty || worked(r) > 0) && !(r.parent_id && st.collapsed.has(r.parent_id)));
   }
   const rowCls = (r, total) => `r ${total ? "total" : r.level ? "kid" : "mgmt"}`;
-  const who = (r, total) => total ? "Весь департамент" : unitLabel(r);
+  const who = (r, total) => total ? org1.name : unitLabel(r);
   const uOf = (r, total) => total ? "" : r.id;
   const sumOf = r => ({ done: r.sum.done, open: r.sum.open });
 

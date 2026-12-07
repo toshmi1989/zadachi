@@ -10,7 +10,7 @@ let fails = 0; const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); 
   await p.waitForSelector("#d-table"); await p.click('.dtab[data-view="kinds"]'); await p.waitForTimeout(1500);
   const heads = await p.$$eval("#d-table thead th", t => t.map(x => x.textContent.trim()));
   ok(heads.slice(1, 6).join(",") === "Фармон,Қарор,Баён,ВМ,ПА", "kind columns in the requested order: " + heads.join("|"));
-  ok((await p.locator("#d-table tbody tr.total").count()) === 1 && /Весь департамент/.test(await p.textContent("#d-table tr.total")), "total row «Весь департамент»");
+  ok((await p.locator("#d-table tbody tr.total").count()) === 1 && /Даволаш-профилактика/.test(await p.textContent("#d-table tr.total")), "total row «Весь департамент»");
   ok((await p.locator("#d-table tr.mgmt:not(.total)").count()) >= 6, "six managements are rows");
   await p.click('.dtab[data-view="months"]'); await p.waitForTimeout(300); const nm = await p.locator("#d-table thead th").count();
   await p.click('.dtab[data-view="stages"]'); await p.waitForTimeout(300); const ns = await p.locator("#d-table thead th").count();
