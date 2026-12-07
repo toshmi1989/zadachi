@@ -133,7 +133,7 @@ routes.tasks = async function (page, params) {
     const who = t.assignee_id ? `<span class="who">${avatar(t.assignee_id, t.assignee_name, "sm")}${esc(t.assignee)}</span>` : '<span class="who none">Не назначен</span>';
     return `<tr data-id="${t.id}" style="--i:${Math.min(i, 24)}" tabindex="0">
       ${admin ? `<td class="c-cb"><input type="checkbox" class="cb" aria-label="Выбрать"></td>` : ""}
-      <td class="code num">${t.num || ""}<br><button type="button" class="codebtn" data-copy="${esc(t.code)}" data-tip="Нажмите, чтобы скопировать код">${esc(t.code)}${icon("copy")}</button></td>
+      <td class="code num">${t.num || ""}${admin && t.created_at && t.created_at.slice(0, 10) >= recent ? `<span class="hint" style="display:block;font-size:10.5px" data-tip="Когда задача появилась в базе">добавлена ${esc(t.created_at.slice(8, 10) + "." + t.created_at.slice(5, 7))}</span>` : ""}<br><button type="button" class="codebtn" data-copy="${esc(t.code)}" data-tip="Нажмите, чтобы скопировать код">${esc(t.code)}${icon("copy")}</button></td>
       <td class="doc"><b>${esc(t.doc_no)}</b><small>${esc(t.kind)}${t.doc_date ? " · " + fdate(t.doc_date) : ""}</small></td>
       <td>${t.point ? `<span class="pt">${esc(t.point)}</span>` : ""}<div class="tx">${esc(t.text)}</div></td>
       <td>${who}</td><td>${deadlineCell(t)}</td>
@@ -141,6 +141,7 @@ routes.tasks = async function (page, params) {
       <td>${statusChip(t)}${stageChip(t)}${t.tag ? `<div class="hint" style="margin-top:3px">${esc(t.tag)}</div>` : ""}${t.site && t.site.diff ? `<div style="margin-top:4px"><span class="chip done" data-tip="По данным ijro (проверено ${esc(t.site.checked_at.slice(0, 16))}).${admin ? " Применить можно в разделе «Синхронизация» или в карточке." : ""}">на сайте: ${esc(t.site.label)}</span></div>` : ""}${t.site && t.site.site_open_we_done ? '<div style="margin-top:4px"><span class="chip overdue" data-tip="У нас отмечена выполненной, а на сайте ещё нет">на сайте не закрыта</span></div>' : ""}</td>
       <td class="c-q">${t.can_edit && (t.status === "todo" || t.status === "progress") ? `<button class="quick" data-quick aria-label="Отметить выполненной" data-tip="Отметить выполненной">${icon("check")}</button>` : ""}</td></tr>`;
   }
+  const recent = (() => { const t = new Date(); t.setDate(t.getDate() - 14); return t.toISOString().slice(0, 10); })();      // a task added in the last two weeks shows the day it appeared (the administrator)
   const flashId = { v: 0 };
   async function load() {
     const my = ++reqId;

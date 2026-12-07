@@ -12,7 +12,7 @@ BUCKETS = {
     "later": "Позже 30 дней",
     "nodate": "Без срока",
 }
-SORTS = {"unit": "un.name", "eff": "eff", "due": "t.due", "close": "t.close_date", "code": "t.code", "doc": "t.doc_no", "kind": "t.kind",
+SORTS = {"created": "t.created_at", "unit": "un.name", "eff": "eff", "due": "t.due", "close": "t.close_date", "code": "t.code", "doc": "t.doc_no", "kind": "t.kind",
          "status": "t.status", "assignee": "a.name", "num": "t.seq"}
 
 
@@ -155,7 +155,7 @@ def row_out(r, by: str) -> dict:
         "status": r["status"], "tag": r["tag"], "bucket": bucket_of(r["status"], eff, t),
         "assignee_id": r["assignee_id"], "assignee": auth.short_name(r["a_name"]) if r["a_name"] else "",
         "assignee_name": r["a_name"] or "", "unit_id": r["a_unit"], "unit": r["unit_name"] or "", "assignee_raw": r["assignee_raw"], "done_at": r["done_at"], "edited": bool(r["edited"]), "manual": bool(r["manual"]), "by_code": r["manual"] == 2, "status_manual": bool(r["status_manual"]), "pending": r["manual"] == 2 and not r["text"],
-        "updated_at": r["updated_at"],
+        "updated_at": r["updated_at"], "created_at": r["created_at"],
     }
 
 
