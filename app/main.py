@@ -562,14 +562,19 @@ def api_tasks_pending(request: Request):
 
 @app.delete("/api/tasks/{task_id}")
 def api_task_delete(request: Request, task_id: int):
-    """Deletes a task with its history and what was read from the site (administrator or specialist). A task of the site's base comes back with the next load of the base."""
+    """Deletes a task with its history and what was read from the site (administrator). A task of the site's Excel base is remembered as deleted: the next load of the base does not bring it back (the Import page lists such tasks and can restore them)."""
     user = me(request)
     if user["role"] not in ("admin",):
         bad("Задачи удаляет администратор", 403)
     with tx() as c:
-        t = c.execute("SELECT code, status, manual, substr(text, 1, 120) AS text FROM tasks WHERE id=?", (task_id,)).fetchone()
+        t = c.execute("SELECT code, site_code, status, manual, org_id, due, doc_no, substr(text, 1, 120) AS text FROM tasks WHERE id=?", (task_id,)).fetchone()
         if not t:
             bad("Задача не найдена", 404)
+        if not t["manual"]:                              # a task of the Excel base: the next load of the base must not bring it back (the Import page restores it on purpose)
+            base = t["site_code"] or t["code"]
+            others = c.execute("SELECT COUNT(*) FROM tasks WHERE id != ? AND org_id = ? AND COALESCE(NULLIF(site_code, ''), code) = ?", (task_id, t["org_id"], base)).fetchone()[0]
+            c.execute("INSERT OR REPLACE INTO deleted_tasks(code, due, org_id, doc_no, text, deleted_at) VALUES (?,?,?,?,?,?)",
+                      (base, t["due"] or "" if others else "", t["org_id"], t["doc_no"], t["text"], now()))       # a periodic code: only this term; a task with one term: whatever the term
         c.execute("DELETE FROM tasks WHERE id=?", (task_id,))
         audit(c, "task.delete", "task", task_id, {"code": t["code"], "status": t["status"], "text": t["text"], "by_role": user["role"]})
     return {"ok": True, "code": t["code"]}
@@ -756,6 +761,45 @@ async def api_my_password(request: Request):
 
 # ---------------------------------------------------------------- import, settings, backup, audit
 
+def _drop_deleted(rows: list[dict], default_org: int) -> tuple[list[dict], int]:
+    """The rows of tasks that the administrator deleted are not loaded again. Returns the rows that stay and how many were dropped."""
+    c = connect()
+    try:
+        dead = {(r["code"], r["due"], r["org_id"]) for r in c.execute("SELECT code, due, org_id FROM deleted_tasks")}
+    finally:
+        c.close()
+    if not dead:
+        return rows, 0
+    keep = [r for r in rows if (r["code"], "", r.get("org", default_org)) not in dead and (r["code"], r.get("due") or "", r.get("org", default_org)) not in dead]
+    return keep, len(rows) - len(keep)
+
+
+@app.get("/api/import/deleted")
+def api_import_deleted():
+    """The tasks of the Excel base that were deleted in the editor and are not brought back by the loads."""
+    c = connect()
+    try:
+        return {"items": [dict(r) for r in c.execute("SELECT code, due, org_id, doc_no, text, deleted_at FROM deleted_tasks ORDER BY deleted_at DESC LIMIT 500")]}
+    finally:
+        c.close()
+
+
+@app.post("/api/import/restore-deleted")
+async def api_import_restore_deleted(request: Request):
+    """Lets the next load bring the deleted tasks back: the given codes, or all of them."""
+    b = await _json(request)
+    codes = b.get("codes")
+    with tx() as c:
+        if codes == "all":
+            n = c.execute("DELETE FROM deleted_tasks").rowcount
+        elif isinstance(codes, list) and codes and all(isinstance(x, str) for x in codes):
+            n = c.execute(f"DELETE FROM deleted_tasks WHERE code IN ({','.join('?' * len(codes))})", [x.strip().upper() for x in codes]).rowcount
+        else:
+            bad("Нужен список кодов или «all»")
+        audit(c, "import.restore_deleted", "tasks", None, {"restored": n})
+    return {"restored": n}
+
+
 def check_org(org) -> int:
     """The organization must exist (and be active): an unknown number is refused, so a mistake never lands tasks in the wrong place."""
     c = connect()
@@ -804,6 +848,9 @@ def import_files(datas: list[bytes], filename: str, user_id: int, dry: bool, due
             present.update(r["code"] for r in rows)
     except importer.ImportError_ as e:
         bad(str(e))
+    rows, n_deleted = _drop_deleted(rows, org if org is not None else 1)
+    if report is not None and n_deleted:
+        report["skipped"]["deleted"] = n_deleted
     # the rows go to their organizations: with a given organization all to it; with org=None every row to the organization its department names (see site_import.read_rows)
     if status or not site:
         groups = {(org if org is not None else 1): rows}
@@ -1039,6 +1086,10 @@ async def api_import_clear(request: Request):
         bad("Не удалось сделать копию перед очисткой, задачи не тронуты: " + str(e)[:120], 500)
     with tx() as c:
         n = c.execute(f"SELECT COUNT(*) FROM tasks WHERE {where}", p).fetchone()[0]
+        if not said:                                           # the whole base is cleared: the deletions are forgotten with it (the next load is a fresh start)
+            c.execute("DELETE FROM deleted_tasks")
+        elif said.keys() == {"org"}:
+            c.execute("DELETE FROM deleted_tasks WHERE org_id=?", (int(said["org"]),))
         c.execute(f"DELETE FROM tasks WHERE {where}", p)   # the history of the tasks, the site's snapshots and the proposals to take off go with them (ON DELETE CASCADE)
         audit(c, "tasks.clear", "tasks", None, {"deleted": n, "choice": said or "всё", "backup": str(copy)[-80:]})
     return {"deleted": n, "backup": str(copy), "choice": said}

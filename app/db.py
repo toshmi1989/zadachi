@@ -62,6 +62,16 @@ CREATE TABLE IF NOT EXISTS orgs (
     sort INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1
 );
+-- the tasks of the Excel base that the administrator deleted in the editor: the next load of the base does not bring them back (due '' = whatever the term; restored on the Import page)
+CREATE TABLE IF NOT EXISTS deleted_tasks (
+    code TEXT NOT NULL,
+    due TEXT NOT NULL DEFAULT '',
+    org_id INTEGER NOT NULL DEFAULT 1,
+    doc_no TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (code, due, org_id)
+);
 -- the names of departments in the export of the site that stand for one of the other organizations (the same comparable form as unit_aliases)
 CREATE TABLE IF NOT EXISTS org_aliases (
     alias_key TEXT PRIMARY KEY,

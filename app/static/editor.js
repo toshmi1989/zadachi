@@ -49,7 +49,7 @@ routes.editor = async function (page, params) {
       const pd = Z.org === 1 ? await api("/api/tasks-pending") : { count: 0 };      // waiting for the script: the first organization only
       $("#ed-pend", page).innerHTML = pd.count ? `<div class="warn" style="margin-bottom:14px">${icon("alert")}<span>Задач, которые ждут данных с сайта: <b>${pd.count}</b> (${esc(pd.codes.slice(0, 6).join(", "))}${pd.count > 6 ? "…" : ""}). Нажмите «Синхронизировать» в скрипте на ijro: он найдёт текст, документ, срок и ответственного. Если задача долго не заполняется, проверьте код.</span></div>` : "";
     } catch (e) { /* the banner is only a hint */ }
-    rowsBox.innerHTML = d.items.length ? d.items.map(row).join("") : `<tr><td colspan="7"><div class="empty" style="padding:28px"><div class="big">📋</div>Задач по этим условиям нет</div></td></tr>`;
+    rowsBox.innerHTML = d.items.length ? d.items.map(row).join("") : `<tr><td colspan="7"><div class="empty" style="padding:28px"><div class="big">📋</div>Задач по этим условиям нет${S.status === "open" ? `<div class="hint" style="margin-top:6px">В этом списке по умолчанию только невыполненные задачи: выполненные скрыты. Выберите статус «Все» или «Выполнено».</div>` : ""}</div></td></tr>`;
     const from = d.total ? (S.page - 1) * SIZE + 1 : 0;
     $("#ed-count", page).textContent = d.total ? `Показано ${from}–${Math.min(S.page * SIZE, d.total)} из ${d.total}` : "";
     $("#ed-prev", page).disabled = S.page <= 1;
@@ -86,7 +86,7 @@ routes.editor = async function (page, params) {
     const b = e.target.closest(".ed-del"); if (!b) return;
     const tr = b.closest("tr"), id = tr.dataset.id, code = $(".code b", tr).textContent;
     const r = await formDialog({ title: "Удалить задачу " + code + "?", ok: "Удалить",
-      text: "Задача исчезнет из базы вместе с её историей и этапами с сайта. Это нельзя отменить кнопкой. Если задача есть в файлах базы с сайта, она вернётся при следующей загрузке этих файлов.", fields: [],
+      text: "Задача исчезнет из базы и с дашборда вместе с её историей и этапами с сайта. Если она из файла базы, следующие загрузки файла её не вернут (вернуть можно на странице «Импорт», раздел «Удалённые задачи»).",
       submit: () => api("/api/tasks/" + id, { method: "DELETE" }) });
     if (r) { Z.meta = null; toast("Задача " + code + " удалена"); load(); }
   });
