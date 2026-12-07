@@ -6,6 +6,7 @@
 routes.editor = async function (page, params) {
   if (Z.me.role !== "admin") throw new Error("Раздел доступен администратору");
   const admin = Z.me.role === "admin";
+  if (params && params.org) setOrg(params.org);                                  // the organization of the editor: as chosen last (the first by default)
   const meta = await loadMeta();
   const SIZE = 50;
   if (!Object.keys(params || {}).length) params = savedFilters("editor");      // a click on the menu: the filters are as they were left
@@ -32,9 +33,11 @@ routes.editor = async function (page, params) {
       <div class="ed-foot"><span class="hint" id="ed-count"></span><span><button class="btn sm" id="ed-prev">← Назад</button> <button class="btn sm" id="ed-next">Вперёд →</button></span></div>
     </section>`;
   const rowsBox = $("#ed-rows", page);
+  { const os = orgSeg(meta.orgs, () => { Z.meta = null; go("editor", { org: Z.org }); }); if (os) $("#ed-scope", page).appendChild(os); }      // another organization: its own people, kinds and tasks (the page is built again)
   $("#ed-scope", page).appendChild(scopeSeg(() => { S.page = 1; load(); }));                       // the editor works with one group of tasks at a time
+  if (Z.org !== 1) { const ab = $("#ed-add", page); if (ab) ab.style.display = "none"; }          // tasks by their codes are the first organization's (the script reads its own lists)
 
-  const query = () => new URLSearchParams(Object.entries({ q: S.q, unit: S.unit, assignee: S.assignee, status: S.status, kind: S.kind, term: S.nodate ? "none" : "", sort: "eff", dir: "asc", size: SIZE, page: S.page, scope: Z.scope }).filter(([, v]) => v !== "" && v !== false)).toString();
+  const query = () => new URLSearchParams(Object.entries({ q: S.q, unit: S.unit, assignee: S.assignee, status: S.status, kind: S.kind, term: S.nodate ? "none" : "", sort: "eff", dir: "asc", size: SIZE, page: S.page, scope: Z.scope, org: Z.org }).filter(([, v]) => v !== "" && v !== false)).toString();
   let total = 0;
   async function load() {
     saveFilters("editor", { q: S.q, unit: S.unit, assignee: S.assignee, status: S.status === "" ? "all" : S.status, kind: S.kind, term: S.nodate ? "none" : "" });
@@ -43,7 +46,7 @@ routes.editor = async function (page, params) {
     try { d = await api("/api/tasks?" + query()); } catch (e) { rowsBox.innerHTML = `<tr><td colspan="7" class="err">${esc(e.message)}</td></tr>`; return; }
     total = d.total;
     try {
-      const pd = await api("/api/tasks-pending");
+      const pd = Z.org === 1 ? await api("/api/tasks-pending") : { count: 0 };      // waiting for the script: the first organization only
       $("#ed-pend", page).innerHTML = pd.count ? `<div class="warn" style="margin-bottom:14px">${icon("alert")}<span>Задач, которые ждут данных с сайта: <b>${pd.count}</b> (${esc(pd.codes.slice(0, 6).join(", "))}${pd.count > 6 ? "…" : ""}). Нажмите «Синхронизировать» в скрипте на ijro: он найдёт текст, документ, срок и ответственного. Если задача долго не заполняется, проверьте код.</span></div>` : "";
     } catch (e) { /* the banner is only a hint */ }
     rowsBox.innerHTML = d.items.length ? d.items.map(row).join("") : `<tr><td colspan="7"><div class="empty" style="padding:28px"><div class="big">📋</div>Задач по этим условиям нет</div></td></tr>`;
@@ -143,7 +146,7 @@ routes.editor = async function (page, params) {
       e.preventDefault();
       const v = id => $("#" + id, box).value.trim(), text = v("mn-text");
       if (!text) { $("#ferr", box).textContent = "Введите текст задачи"; return; }
-      const body = { text, scope: v("mn-scope"), kind: v("mn-kind"), doc_no: v("mn-doc"), doc_date: v("mn-docdate"), point: v("mn-point"), close_date: v("mn-close"), assignee_id: v("mn-who"), status: v("mn-status") };
+      const body = { text, org: Z.org, scope: v("mn-scope"), kind: v("mn-kind"), doc_no: v("mn-doc"), doc_date: v("mn-docdate"), point: v("mn-point"), close_date: v("mn-close"), assignee_id: v("mn-who"), status: v("mn-status") };
       if (admin) body.due = v("mn-due");
       try {
         const r = await api(fillTask ? `/api/tasks/${fillTask.id}/fill` : "/api/tasks", { method: "POST", json: body });

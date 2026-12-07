@@ -12,7 +12,7 @@ function stageChip(t) {
 }
 const STK = { todo: "k-later", progress: "k-month", done: "k-done", info: "k-info" };
 
-async function loadMeta() { if (!Z.meta) Z.meta = await api("/api/meta"); return Z.meta; }
+async function loadMeta(org) { const o = org || Z.org || 1; if (!Z.meta || Z.metaOrg !== o) { Z.meta = await api("/api/meta?org=" + o); Z.metaOrg = o; } return Z.meta; }      // people, kinds, documents of ONE organization
 const isAdmin = () => Z.me.role === "admin";
 
 function deadlineCell(t) {
@@ -28,8 +28,9 @@ function statusChip(t) {
 
 routes.tasks = async function (page, params) {
   if (Z.me.tasks === "none") throw new Error("Список задач для вашей роли отключён администратором");
-  const meta = await loadMeta();
   if (!Object.keys(params || {}).length) params = savedFilters("tasks");      // a click on the menu: the filters are as they were left
+  setOrg(params.org || 1);                                                    // a list opened from a number of the dashboard names its organization (none: the first)
+  const meta = await loadMeta();
   const S = { unit: params.unit === undefined ? "" : params.unit, assignee: params.assignee || "", status: params.status || "", bucket: params.bucket || "", kind: params.kind || "",
               doc: params.doc || "", stage: params.stage || "", term: params.term || "", closing: params.closing || "", q: params.q || "", date_from: params.date_from || "", date_to: params.date_to || "",
               sort: params.sort || "eff", dir: params.dir || "asc", page: +params.page || 1 };
@@ -60,6 +61,7 @@ routes.tasks = async function (page, params) {
     </tr></thead><tbody id="rows"></tbody></table></div><div class="pager" id="pager"></div></div>`;
 
   const ctl = $("#ctl", page);
+  { const os = orgSeg(meta.orgs, () => { Z.meta = null; go("tasks", { org: Z.org }); }); if (os) ctl.appendChild(os); }        // another organization: its own people, kinds and documents, so the page is built again
   ctl.appendChild(scopeSeg(() => { S.page = 1; sel.clear(); load(); }));                          // the group of tasks of the list: Асосий ижрочи, Ҳамижрочи, ВМ топшириқлари
   if (admin) ctl.appendChild(byToggle(() => { load(); }));
   const exp = document.createElement("a"); exp.className = "btn"; exp.innerHTML = icon("download") + "Excel"; exp.title = "Скачать текущий список в Excel";
@@ -143,7 +145,7 @@ routes.tasks = async function (page, params) {
   async function load() {
     const my = ++reqId;
     const rowsEl = $("#rows", page); rowsEl.style.opacity = ".45"; rowsEl.style.transition = "opacity .2s";
-    const q = { unit: own ? "" : S.unit, assignee: own ? "" : S.assignee, status: S.status, bucket: S.bucket, kind: S.kind, doc: S.doc, stage: S.stage, term: S.term, closing: S.closing, q: S.q, date_from: S.date_from, date_to: S.date_to, sort: S.sort, dir: S.dir, by: Z.by, scope: Z.scope };
+    const q = { unit: own ? "" : S.unit, assignee: own ? "" : S.assignee, status: S.status, bucket: S.bucket, kind: S.kind, doc: S.doc, stage: S.stage, term: S.term, closing: S.closing, q: S.q, date_from: S.date_from, date_to: S.date_to, sort: S.sort, dir: S.dir, by: Z.by, scope: Z.scope, org: Z.org };
     saveFilters("tasks", Object.fromEntries(Object.entries(q).filter(([k]) => !["by", "scope"].includes(k))));
     history.replaceState(null, "", "#/tasks" + (qs(Object.assign({}, q, { page: S.page > 1 ? S.page : "" })) ? "?" + qs(Object.assign({}, q, { page: S.page > 1 ? S.page : "" })) : ""));
     exp.href = "/api/tasks.xlsx?" + qs(q);

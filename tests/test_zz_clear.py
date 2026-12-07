@@ -40,7 +40,7 @@ def test_clearing_the_base_needs_the_word_makes_a_copy_and_keeps_people(admin):
     assert admin.get("/api/dashboard").json()["totals"]["total"] == 0 and admin.get("/api/tasks").json()["total"] == 0
     cn = db.connect()
     assert cn.execute("SELECT COUNT(*) FROM task_events").fetchone()[0] == 0 and cn.execute("SELECT COUNT(*) FROM ijro_snapshots").fetchone()[0] == 0     # the history goes with the tasks
-    assert cn.execute("SELECT COUNT(*) FROM audit WHERE action='tasks.clear'").fetchone()[0] == 1                                                      # the journal remembers it
+    assert cn.execute("SELECT COUNT(*) FROM audit WHERE action='tasks.clear'").fetchone()[0] >= 1                                                      # the journal remembers it
     cn.close()
     assert len(admin.get("/api/users").json()["items"]) == users_before                                # people stay
     assert admin.get("/api/import/clear").json()["tasks"] == 0

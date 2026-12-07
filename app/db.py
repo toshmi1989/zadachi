@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS units (
     sort INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1
 );
+-- the organizations whose tasks the dashboard shows: the first is the department of the platform (it has the structure of units above), the others are one row each
+CREATE TABLE IF NOT EXISTS orgs (
+    id INTEGER PRIMARY KEY,
+    num INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    head TEXT NOT NULL DEFAULT '',
+    sort INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1
+);
 -- the names of departments in the export of the site (Latin or Cyrillic, in one comparable form) and the unit of ours they stand for; unit_id NULL = not ours
 CREATE TABLE IF NOT EXISTS unit_aliases (
     alias_key TEXT PRIMARY KEY,
@@ -202,6 +211,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_reminder_daily ON reminder_log(user_id, day
 CREATE INDEX IF NOT EXISTS idx_users_tg ON users(tg_chat_id);
 CREATE INDEX IF NOT EXISTS idx_users_unit ON users(unit_id);
 CREATE INDEX IF NOT EXISTS idx_units_parent ON units(parent_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_org ON tasks(org_id, scope);
 """
 # The change history and the audit log are append-only, enforced by the database itself.
 TRIGGERS = """
@@ -273,6 +283,8 @@ MIGRATIONS = [
     "ALTER TABLE tasks ADD COLUMN site_code TEXT NOT NULL DEFAULT ''",        # the code of the site when the task is one PERIOD of a periodic task (code is then «КОД#срок»); empty = code
     "ALTER TABLE tasks ADD COLUMN status_manual INTEGER NOT NULL DEFAULT 0",    # a person set the status by hand: the task is no longer checked against the site
     "ALTER TABLE tasks ADD COLUMN scope TEXT NOT NULL DEFAULT 'main'",         # the group of the task: main (Асосий ижрочи) | co (Ҳамижрочи) | vm (ВМ топшириқлари, kinds other than Қарор (Янги)): each has its own dashboard and its own load
+    "ALTER TABLE tasks ADD COLUMN org_id INTEGER NOT NULL DEFAULT 1",       # the organization of the task (orgs): 1 = the department with the structure; the others are loaded and counted apart, never mixed
+    "ALTER TABLE users ADD COLUMN org_id INTEGER NOT NULL DEFAULT 1",       # the organization a person belongs to (people created by the import of another organization)
     "ALTER TABLE tasks ADD COLUMN manual INTEGER NOT NULL DEFAULT 0",       # 1 = a task added by hand: a loaded base never takes it off the dashboard
 ]
 # pw_set = somebody has issued this person a password (people created by the Excel import have none yet)
@@ -319,6 +331,7 @@ def init_db() -> None:
                     raise
         c.executescript(INDEXES)
         c.executescript(TRIGGERS)
+        seed_orgs(c)
         seed_units(c)
         add_missing_units(c)
         remove_wrong_units(c)
@@ -328,6 +341,20 @@ def init_db() -> None:
         if not c.execute("SELECT 1 FROM settings WHERE key='own_default_applied'").fetchone():   # once: employees see only their own tasks
             put_settings(c, {"users_tasks": "own", "own_default_applied": "1"})
         auth.ensure_admin(c)
+
+
+ORGS_SEED = [("Даволаш-профилактика ёрдамини ташкиллаштириш департаменти", "М.Каримов"),
+             ("Стандартлар ва клиник қўлланмаларни ишлаб чиқиш ва жорий қилиш бошқармаси", "С.Усмонов"), ("Санэпидқўмита", "Б.Юсупалиев"),
+             ("Тиббиёт ва фармацевтика тармоғини ривожлантириш агентлиги", "А.Азизов"), ("Аҳоли саломатлигини таҳлил қилиш илмий-тадқиқот маркази", "А.Иноятов"),
+             ("Фармацевтика маҳсулотлари хавфсизлиги маркази", "А.Темиров")]
+
+
+def seed_orgs(c) -> None:
+    """First start only: the six organizations (the first one is the department that was alone before; its id is 1, and every task and person that exists is its)."""
+    if c.execute("SELECT 1 FROM orgs LIMIT 1").fetchone():
+        return
+    for i, (name, head) in enumerate(ORGS_SEED, 1):
+        c.execute("INSERT INTO orgs(id, num, name, head, sort) VALUES (?,?,?,?,?)", (i, i, name, head, i))
 
 
 def seed_units(c) -> None:

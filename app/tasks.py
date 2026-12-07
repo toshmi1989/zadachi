@@ -95,6 +95,9 @@ def _where(f: dict, by: str, user: dict | None, own_only: bool) -> tuple[str, di
     if grp in ("main", "co", "vm"):
         clauses.append("t.scope = :grp")
         p["grp"] = grp
+    if str(f.get("org") or "").isdigit():           # the organizations are loaded and counted apart: a list is of ONE of them (the first by default, see main.filters)
+        clauses.append("t.org_id = :org")
+        p["org"] = int(f["org"])
     s = f.get("status") or ""
     if s != "gone":
         clauses.append("t.status != 'gone'")        # tasks the site no longer lists as ours are off the lists, unless asked for
@@ -204,8 +207,8 @@ def split_term(c, task_id: int, new_due: str) -> int | None:
     if not old or old["status"] not in OPEN or old["manual"] or not old["due"] or not new_due or old["due"][:7] == new_due[:7]:
         return None
     base = old["site_code"] or old["code"]
-    twin = c.execute("SELECT id FROM tasks WHERE COALESCE(NULLIF(site_code, ''), code) = ? AND scope = ? AND substr(due, 1, 7) = ? AND id != ? AND status != 'gone'",
-                     (base, old["scope"], new_due[:7], task_id)).fetchone()
+    twin = c.execute("SELECT id FROM tasks WHERE COALESCE(NULLIF(site_code, ''), code) = ? AND scope = ? AND org_id = ? AND substr(due, 1, 7) = ? AND id != ? AND status != 'gone'",
+                     (base, old["scope"], old["org_id"], new_due[:7], task_id)).fetchone()
     if twin:
         new_id = twin["id"]
     else:
@@ -213,9 +216,9 @@ def split_term(c, task_id: int, new_due: str) -> int | None:
         while c.execute("SELECT 1 FROM tasks WHERE code=?", (code,)).fetchone():
             code, n = f"{base}#{new_due}-{n}", n + 1
         t = now()
-        new_id = c.execute("""INSERT INTO tasks(code, site_code, scope, seq, kind, doc_no, doc_date, point, text, due, close_date, assignee_id, assignee_raw, status, tag, ext_date, ext_n,
-                                                created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                           (code, base, old["scope"], old["seq"], old["kind"], old["doc_no"], old["doc_date"], old["point"], old["text"], new_due, None, old["assignee_id"],
+        new_id = c.execute("""INSERT INTO tasks(code, site_code, scope, org_id, seq, kind, doc_no, doc_date, point, text, due, close_date, assignee_id, assignee_raw, status, tag, ext_date, ext_n,
+                                                created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           (code, base, old["scope"], old["org_id"], old["seq"], old["kind"], old["doc_no"], old["doc_date"], old["point"], old["text"], new_due, None, old["assignee_id"],
                             old["assignee_raw"], old["status"], old["tag"], old["ext_date"], old["ext_n"], t, t)).lastrowid
         cols = ", ".join(r["name"] for r in c.execute("PRAGMA table_info(ijro_snapshots)") if r["name"] != "task_id")
         c.execute(f"INSERT INTO ijro_snapshots(task_id, {cols}) SELECT ?, {cols} FROM ijro_snapshots WHERE task_id=?", (new_id, task_id))   # what was read from the site belongs to both

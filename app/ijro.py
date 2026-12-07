@@ -523,7 +523,7 @@ def job(c, key_id: int, resume: bool = False) -> dict:
     term is in the current month. The section order for each follows the document kind.
     With resume, what was checked in the last hours is skipped: the run goes on where an interrupted one stopped."""
     cond, args = history_filter()
-    sql = "SELECT t.id, COALESCE(NULLIF(t.site_code, ''), t.code) AS code, t.kind, t.scope FROM tasks t WHERE t.status_manual=0" + cond      # a task whose status a person set is not checked
+    sql = "SELECT t.id, COALESCE(NULLIF(t.site_code, ''), t.code) AS code, t.kind, t.scope FROM tasks t WHERE t.status_manual=0 AND t.org_id=1" + cond      # (the first organization only: the account of the script sees its own lists, the others are loaded by Excel and are never judged by them) a task whose status a person set is not checked
     if resume:
         from datetime import timedelta
         sql += " AND t.id NOT IN (SELECT task_id FROM ijro_snapshots WHERE checked_at >= ?)"
@@ -534,11 +534,11 @@ def job(c, key_id: int, resume: bool = False) -> dict:
             seen_codes.add(r["code"])
             rows.append(r)
     cond0, args0 = history_filter()
-    outside = c.execute("SELECT COUNT(*) FROM tasks t WHERE t.manual IN (0, 2) AND t.status_manual=0 AND t.status IN ('todo','progress') AND t.id NOT IN (SELECT t.id FROM tasks t WHERE 1=1" + cond0 + ")", args0).fetchone()[0]
+    outside = c.execute("SELECT COUNT(*) FROM tasks t WHERE t.org_id=1 AND t.manual IN (0, 2) AND t.status_manual=0 AND t.status IN ('todo','progress') AND t.id NOT IN (SELECT t.id FROM tasks t WHERE 1=1" + cond0 + ")", args0).fetchone()[0]
     by_kind = {k: s["id"] for s in SECTIONS["sections"] for k in s["kinds"]}
     cur = c.execute("INSERT INTO sync_runs(key_id, started_at, expected) VALUES (?,?,?)", (key_id, now(), len(rows)))
     return {"run_id": cur.lastrowid, "outside_scope": outside, "scope": setting("history_scope"), "api_tasks": SECTIONS["api_tasks"], "sections": SECTIONS["sections"],
-            "manual_locked": c.execute("SELECT COUNT(*) FROM tasks t WHERE t.status_manual=1 AND t.manual IN (0, 2) AND t.status IN ('todo','progress','done')").fetchone()[0],
+            "manual_locked": c.execute("SELECT COUNT(*) FROM tasks t WHERE t.org_id=1 AND t.status_manual=1 AND t.manual IN (0, 2) AND t.status IN ('todo','progress','done')").fetchone()[0],
             "parallel": max(1, min(5, int(setting("sync_parallel") or 3))), "answers_days": 0, "history_days": history_days(), "items": [{"code": r["code"], "section": "government" if r["scope"] == "vm" else by_kind.get(r["kind"], "")} for r in rows]}
 
 
@@ -851,7 +851,7 @@ def finish_run(c, run: str, complete: bool) -> dict:
     if r["files"] < export_files() or not complete:
         return {"judged": False, "why": f"Запуск неполный (файлов {r['files']} из {export_files()}{'' if complete else ', проверка статусов не завершена'}): задачи не трогаю"}
     rows = c.execute("""SELECT t.id, t.code, s.site_status, s.found, s.checked_at FROM tasks t LEFT JOIN ijro_snapshots s ON s.task_id=t.id
-                        WHERE t.status IN ('todo','progress') AND t.manual=0 AND COALESCE(NULLIF(t.site_code, ''), t.code) NOT IN (SELECT code FROM export_seen WHERE run=?)""", (run,)).fetchall()
+                        WHERE t.org_id=1 AND t.status IN ('todo','progress') AND t.manual=0 AND COALESCE(NULLIF(t.site_code, ''), t.code) NOT IN (SELECT code FROM export_seen WHERE run=?)""", (run,)).fetchall()      # only the first organization: the lists of the site are of its account, the tasks of the others are never taken off by them
     stale, unsure = [], 0
     for x in rows:
         site_open = x["found"] and x["checked_at"] and x["checked_at"] >= r["created_at"] and x["site_status"] in SITE_OPEN_STATUSES
@@ -863,7 +863,7 @@ def finish_run(c, run: str, complete: bool) -> dict:
     t = now()
     c.executemany("INSERT INTO site_stale(task_id, run, reason, found_at) VALUES (?,?,?,?)",
                   [(i, run, "Сайт не относит задачу к нашим выгрузкам (другой вид документа, не наш отдел или соисполнитель)", t) for i in stale])
-    open_total = c.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('todo','progress')").fetchone()[0]
+    open_total = c.execute("SELECT COUNT(*) FROM tasks WHERE org_id=1 AND status IN ('todo','progress')").fetchone()[0]
     out = {"judged": True, "stale": len(stale), "unsure": unsure, "open": open_total, "archived": 0, "waiting": 0}
     if not stale:
         return out
@@ -923,7 +923,7 @@ def review(c) -> dict:
                           "proposed": cl["status"], "change": kind or ("not_found" if not r["found"] else "unknown"), "checked_at": r["checked_at"],
                           "link": card_link(r), "exact_link": bool(setting("ijro_card_tpl").strip() and r["recipient_id"])})
     runs = [dict(x) for x in c.execute("""SELECT r.*, k.name AS key_name FROM sync_runs r LEFT JOIN sync_keys k ON k.id=r.key_id ORDER BY r.id DESC LIMIT 8""")]
-    open_total = c.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('todo','progress')").fetchone()[0]
+    open_total = c.execute("SELECT COUNT(*) FROM tasks WHERE org_id=1 AND status IN ('todo','progress')").fetchone()[0]
     return {"counts": counts, "items": items, "runs": runs, "open_total": open_total}
 
 

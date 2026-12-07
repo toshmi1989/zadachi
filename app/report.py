@@ -48,7 +48,7 @@ def collect(c, month: str, by: str, scope: str = "main") -> dict:
     own = {u["id"]: _acc() for u in units}
     own[0] = _acc()
     for r in c.execute("""SELECT t.id, t.status, t.due, t.close_date, t.kind, u.unit_id FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
-                          WHERE t.status NOT IN ('gone', 'info') AND t.scope=?""", (scope,)).fetchall():
+                          WHERE t.status NOT IN ('gone', 'info') AND t.org_id=1 AND t.scope=?""", (scope,)).fetchall():
         if month and not (eff_value(r, by) or "").startswith(month):
             continue
         a = own[r["unit_id"] if r["unit_id"] in ids else 0]
@@ -219,7 +219,7 @@ def collect_tasks(c, month: str, by: str, scope: str = "main") -> dict:
     stage = ijro.stage_map(c)
     out = []      # a long text is cut to 400 characters: the whole one is in the task
     for r in c.execute("""SELECT t.id, t.code, t.site_code, t.kind, t.doc_no, t.doc_date, t.point, t.text, t.due, t.close_date, t.status, a.name AS who, a.unit_id AS unit_id
-                          FROM tasks t LEFT JOIN users a ON a.id = t.assignee_id WHERE t.status NOT IN ('gone', 'info') AND t.scope=?""", (scope,)):
+                          FROM tasks t LEFT JOIN users a ON a.id = t.assignee_id WHERE t.status NOT IN ('gone', 'info') AND t.org_id=1 AND t.scope=?""", (scope,)):
         eff = eff_value(r, by)
         if month and not (eff or "").startswith(month):
             continue

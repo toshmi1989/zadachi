@@ -100,7 +100,8 @@ routes.dashboard = async function (page, params) {
       <p class="dhelp" id="d-help"></p>
       <div class="tablewrap"><table class="dbt um" id="d-table"></table></div>
       <p class="hint dnote">Нажмите на число или процент: откроется список именно этих задач. Задачи «К сведению» в таблицы не входят. Задача относится к отделу ответственного; без ответственного или его отдела — строка «Без отдела».</p>
-    </section>`);
+    </section>
+    <section class="card rise dboard dorgs" style="--i:3;margin-top:16px" id="d-orgs" hidden></section>`);
 
   /* ---- cells ---- */
   const attrOf = a => Object.entries(a).filter(([, v]) => v !== undefined).map(([k, v]) => `data-${k}="${esc(v)}"`).join(" ");
@@ -139,6 +140,38 @@ routes.dashboard = async function (page, params) {
     kinds: `В ячейке: доля выполненных, число задач вида, полоса прогресса (${OKB} · ${NOB}) и две кнопки с числами. <b>Нажмите на кнопку</b>, чтобы открыть список.`,
     stages: `Только невыполненные задачи. Слева направо путь ответа: исполнитель → Минюст → Кабинет Министров → Счётная палата. Полоса в ячейке — доля этапа среди невыполненных задач отдела; в последней колонке — доля невыполненных среди всех задач отдела (<span class="lg"><i class="sw no"></i>не выполнено</span> · <span class="lg"><i class="sw ok"></i>выполнено</span>). <b>Нажмите на число</b>, чтобы открыть список.`,
   };
+  /* The other organizations (administrator and specialist): one row each, counted from their own tasks, with the columns of the tab that is open. The table of departments above
+     is the first organization's only: nothing of these rows is in its numbers. A number opens the list of that organization. */
+  function paintOrgs() {
+    const box = $("#d-orgs", page), O = d.orgs;
+    if (!O) { box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    const oname = r => `${r.num} · ${r.name}`;
+    const nameCell2 = r => `<td><div class="um-n"><span class="chev off"></span><button type="button" class="pname" data-o="${r.id}" data-tip="<b>${esc(oname(r))}</b>Открыть все задачи организации"><span>${esc(oname(r))}</span></button><small class="rt">${esc(r.head || "")}</small></div></td>`;
+    const hasNo = O.rows.some(r => r.nodate.done + r.nodate.open > 0);
+    let head, line;
+    if (st.view === "months") {
+      head = `<tr><th>Организация</th>${O.months.map(ym => `<th class="${ym === curYm ? "now" : ""}">${monthShort(ym)}</th>`).join("")}${hasNo ? `<th data-tip="Задачи без срока исполнения">Без срока</th>` : ""}<th class="sumc">Всего</th></tr>`;
+      line = r => `<tr class="r mgmt">${nameCell2(r)}${O.months.map(ym => pairCell(r.months[ym], { o: r.id, ym }, `${oname(r)} · ${monthShort(ym)}`)).join("")}${hasNo ? pairCell(r.nodate, { o: r.id, ym: "none" }, `${oname(r)} · без срока`) : ""}${pairCell(sumOf(r), { o: r.id }, `${oname(r)} · всего`, " sumc")}</tr>`;
+    } else if (st.view === "kinds") {
+      head = `<tr><th>Организация</th>${O.kinds.map(k => `<th>${esc(k)}</th>`).join("")}<th class="sumc">Всего</th></tr>`;
+      line = r => `<tr class="r mgmt">${nameCell2(r)}${O.kinds.map(k => pairCell(r.kinds[k], { o: r.id, k }, `${oname(r)} · ${k}`)).join("")}${pairCell(sumOf(r), { o: r.id }, `${oname(r)} · всего`, " sumc")}</tr>`;
+    } else {
+      const cols = STAGE_GROUPS.flatMap(g => g[1]);
+      head = `<tr class="grp"><th></th>${STAGE_GROUPS.map((g, i) => `<th colspan="${g[1].length}" class="g${i}">${g[0]}</th>`).join("")}<th></th></tr>`
+        + `<tr><th>Организация</th>${cols.map(k => `<th class="st-${k}" data-tip="${esc(STAGE[k][1])}">${esc(STAGE[k][0])}</th>`).join("")}<th class="sumc">Не выполнено</th></tr>`;
+      line = r => {
+        const open = r.sum.open;
+        const cell = k => { const n = r.stages[k] || 0; return n ? `<td class="dc sc st-${k}" data-tip="${esc(oname(r) + " · " + STAGE[k][0])}: ${n} из ${open} не выполненных"><span class="cl"><button type="button" class="n st" data-o="${r.id}" data-s="${k}">${n}</button><span class="of">${pc(n, open)}%</span></span>${bar([[n, "sg"], [open - n, "rest"]])}</td>` : `<td class="dc z"><span class="dash">—</span></td>`; };
+        const all_ = r.sum.done + r.sum.open;
+        return `<tr class="r mgmt">${nameCell2(r)}${cols.map(cell).join("")}<td class="dc sc sumc">${open ? `<span class="cl"><button type="button" class="n st" data-o="${r.id}" data-st="open">${open}</button><span class="of">${pc(open, all_)}% от всех</span></span>${bar([[open, "no"], [r.sum.done, "ok"]])}` : '<span class="dash">—</span>'}</td></tr>`;
+      };
+    }
+    box.innerHTML = `<div class="sec-t" style="margin:0 0 4px">Другие организации</div>
+      <p class="hint" style="margin:0 0 10px">Каждая организация считается отдельно, по своей базе: её цифры не входят в таблицу отделов выше. Видно администратору и специалисту. Нажмите на число: откроется список задач этой организации.</p>
+      <div class="tablewrap"><table class="dbt um v-${st.view}" id="d-orgtable"><thead>${head}</thead><tbody>${O.rows.map(line).join("")}</tbody></table></div>
+      ${period && O.no_term ? `<p class="hint dnote">В выбранный период не входят задачи без срока этих организаций: <b>${O.no_term}</b>.</p>` : ""}`;
+  }
   function paint() {
     $$(".dtab", page).forEach(b => { const on = b.dataset.view === st.view; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
     $("#d-help", page).innerHTML = HELP[st.view];
@@ -166,6 +199,7 @@ routes.dashboard = async function (page, params) {
     $("#d-table", page).innerHTML = `<thead>${head}</thead><tbody>${line(d.total, true)}${rows.length ? rows.map(r => line(r, false)).join("") : `<tr><td colspan="30" class="hint" style="text-align:center;padding:18px">Отделов не найдено</td></tr>`}</tbody>`;
     const mgmts = d.rows.filter(r => !r.level && hasKids(r.id));
     $("#d-fold", page).textContent = mgmts.length && mgmts.every(r => st.collapsed.has(r.id)) ? "Развернуть управления" : "Свернуть управления";
+    paintOrgs();
   }
   paint();
   paintPeriodBox(); paintNoTerm();
@@ -202,7 +236,7 @@ routes.dashboard = async function (page, params) {
   /* ---- every number opens its list ---- */
   const bounds = ym => { const last = new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(); return { date_from: ym + "-01", date_to: ym + "-" + String(last).padStart(2, "0") }; };
   page.addEventListener("click", e => {
-    const go1 = e.target.closest(".dk"); if (go1) { drill({ ...(go1.dataset.go ? { status: go1.dataset.go } : {}), ...periodBounds(period), scope: Z.scope }); return; }
+    const go1 = e.target.closest(".dk"); if (go1) { drill({ ...(go1.dataset.go ? { status: go1.dataset.go } : {}), ...periodBounds(period), scope: Z.scope, org: 1 }); return; }
     const chev = e.target.closest("[data-chev]");
     if (chev) {
       if (chev.classList.contains("off")) return;
@@ -211,9 +245,10 @@ routes.dashboard = async function (page, params) {
       paint(); persist();
       return;
     }
-    const b = e.target.closest("#d-table button[data-u], #d-table button[data-st], #d-table button[data-s], #d-table button[data-k], #d-table button[data-ym]");
+    const b = e.target.closest("#d-table button[data-u], #d-table button[data-st], #d-table button[data-s], #d-table button[data-k], #d-table button[data-ym], #d-orgtable button[data-o]");
     if (!b) return;
     const ds = b.dataset, p = {};
+    p.org = ds.o || 1;                                                                    // the table of departments is the first organization's; a row of the other table names its own
     if (ds.u !== undefined && ds.u !== "") p.unit = ds.u;                                // "0" = without a department
     if (ds.st) p.status = ds.st;
     if (ds.ym === "none") p.term = "none"; else if (ds.ym) Object.assign(p, bounds(ds.ym)); else Object.assign(p, periodBounds(period));

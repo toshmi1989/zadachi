@@ -160,12 +160,13 @@ class Matcher:
       another PERIOD when the code is periodic (the file has several terms of the code, or the code already has several tasks, or the site's own list of the periods
         has this term): a new task «КОД#срок», shown with the site's code;
       otherwise the same task with a new term (the term of an ordinary task moved)."""
-    def __init__(self, c, scope: str | None = None):
+    def __init__(self, c, scope: str | None = None, org: int | None = None):
         self.c = c
         self.scope = scope
+        self.org = org
         self.by_site: dict[str, list] = {}
         for t in c.execute("SELECT * FROM tasks"):
-            if scope is None or t["scope"] == scope:        # a load of one group only ever meets the tasks of that group
+            if (scope is None or t["scope"] == scope) and (org is None or t["org_id"] == org):        # a load of one group of one organization only ever meets its own tasks
                 self.by_site.setdefault(t["site_code"] or t["code"], []).append(dict(t))
         self.periods = _periods_of(c)
         self.taken = {r["code"] for r in c.execute("SELECT code FROM tasks")}
@@ -192,6 +193,8 @@ class Matcher:
         code = r["code"] if not sibs else f"{r['code']}#{r['due']}"
         if code in self.taken and self.scope:                 # the same code is already a task of another group: it gets a code of its own
             code = f"{code}~{self.scope}"
+        if code in self.taken and self.org not in (None, 1):   # ... or of another organization
+            code = f"{code}~o{self.org}"
         n = 2
         while code in self.taken:
             code, n = f"{r['code']}#{r['due']}-{n}", n + 1
@@ -212,10 +215,10 @@ def store_ext(c, pairs: list) -> None:
         c.execute("UPDATE ijro_snapshots SET ext_date=? WHERE task_id=?", (r.get("ext_date"), tid))
 
 
-def apply_status(c, rows: list[dict], warnings: list[str], filename: str, user_id: int | None, dry: bool) -> dict:
+def apply_status(c, rows: list[dict], warnings: list[str], filename: str, user_id: int | None, dry: bool, org: int | None = None) -> dict:
     """The ordinary import: ONLY the statuses of tasks that are already in the base. A task that is not in the base is counted, never created;
     texts, terms, responsible people are not touched; what the administrator edited by hand stays as it is."""
-    m = Matcher(c)                           # the statuses of the site's list go to the task whatever its group
+    m = Matcher(c, None, org)                # the statuses of the site's list go to the task whatever its group (but only of the organization the file is for)
     updated = same = kept = missing = 0
     t = now()
     ext_pairs = []
@@ -253,26 +256,26 @@ def apply_status(c, rows: list[dict], warnings: list[str], filename: str, user_i
     return summary
 
 
-def absent_tasks(c, present: set, scope: str = "main") -> list[dict]:
+def absent_tasks(c, present: set, scope: str = "main", org: int = 1) -> list[dict]:
     """The tasks of the base whose code is not in the loaded file, whatever their status: the base is loaded as a whole, so what is not in it is no longer in the base.
     A task added by hand is not in any file and is never one of them."""
-    return [dict(r) for r in c.execute("SELECT id, code, site_code, status, doc_no, point, substr(text, 1, 120) AS text, due FROM tasks WHERE status != 'gone' AND manual=0 AND scope=? ORDER BY code", (scope,))
+    return [dict(r) for r in c.execute("SELECT id, code, site_code, status, doc_no, point, substr(text, 1, 120) AS text, due FROM tasks WHERE status != 'gone' AND manual=0 AND scope=? AND org_id=? ORDER BY code", (scope, org))
             if (r["site_code"] or r["code"]) not in present]
 
 
-def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int | None, dry: bool, mode: str = "base", overwrite: bool = False, scope: str = "main") -> dict:
+def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int | None, dry: bool, mode: str = "base", overwrite: bool = False, scope: str = "main", org: int = 1) -> dict:
     """mode "base": the base load (new tasks are created, fields are updated). mode "status": only the statuses, see apply_status.
     overwrite: the file wins over what the administrator edited by hand (the status and the responsible person, and the closing date when the file has one);
     otherwise a task with hand edits keeps them."""
     if mode == "status":
-        return apply_status(c, rows, warnings, filename, user_id, dry)
+        return apply_status(c, rows, warnings, filename, user_id, dry, org)
     users = {}
     for u in c.execute("SELECT id, name, excel_name FROM users"):
         users[auth.norm_name(u["name"])] = u["id"]
         if u["excel_name"]:
             users[auth.norm_name(u["excel_name"])] = u["id"]
     new_people, created, updated, same, kept, overwritten, term_moved = [], 0, 0, 0, 0, 0, 0
-    m = Matcher(c, scope)
+    m = Matcher(c, scope, org)
     t = now()
     ext_pairs = []
     for r in rows:
@@ -283,8 +286,8 @@ def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int 
                 new_people.append({"name": r["who"], "login": None})
             if not dry:
                 login = auth.make_login(c, r["who"])
-                cur = c.execute("INSERT INTO users(login, name, password_hash, role, excel_name, created_at, unit_id) VALUES (?,?,?,?,?,?,?)",
-                                (login, r["who"], auth.unusable_hash(), "user", r["who"], t, r.get("unit_id")))
+                cur = c.execute("INSERT INTO users(login, name, password_hash, role, excel_name, created_at, unit_id, org_id) VALUES (?,?,?,?,?,?,?,?)",
+                                (login, r["who"], auth.unusable_hash(), "user", r["who"], t, r.get("unit_id"), org))
                 users[key] = uid = cur.lastrowid
                 new_people[-1]["login"] = login
         if uid and r.get("unit_id") and not dry:   # the department of the export tells where a person without a unit of ours belongs
@@ -295,9 +298,9 @@ def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int 
             code = m.new_code(r)
             new_id = None
             if not dry:
-                cur = c.execute("""INSERT INTO tasks(code, site_code, scope, seq, kind, doc_no, doc_date, point, text, due, close_date, assignee_id, assignee_raw,
-                             status, tag, done_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                          (code, r["code"], scope, r["seq"], r["kind"], r["doc_no"], r["doc_date"], r["point"], r["text"], r["due"], r["close_date"],
+                cur = c.execute("""INSERT INTO tasks(code, site_code, scope, org_id, seq, kind, doc_no, doc_date, point, text, due, close_date, assignee_id, assignee_raw,
+                             status, tag, done_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                          (code, r["code"], scope, org, r["seq"], r["kind"], r["doc_no"], r["doc_date"], r["point"], r["text"], r["due"], r["close_date"],
                            uid, r["who"], r["status"], r["tag"], t if r["status"] == "done" else None, t, t))
                 new_id = cur.lastrowid
             m.add({"id": new_id, "code": code, "site_code": r["code"], "due": r["due"], "status": r["status"], "edited": 0, "close_src": "", "manual": 0})
@@ -349,7 +352,7 @@ def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int 
     if not dry:
         store_ext(c, ext_pairs)
     summary = {"scope": scope, "rows": len(rows), "created": created, "updated": updated, "unchanged": same, "kept_manual": kept, "overwritten": overwritten, "term_moved": term_moved,
-               "new_people": new_people, "warnings": warnings, "dry": dry, "mode": "base"}
+               "new_people": new_people, "warnings": warnings, "dry": dry, "mode": "base", "org": org}
     if not dry:
         import json
         c.execute("INSERT INTO imports(user_id, filename, summary, created_at) VALUES (?,?,?,?)",

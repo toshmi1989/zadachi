@@ -35,7 +35,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 OPEN_PATHS = ("/healthz", "/login", "/api/login-users", "/ijro-sync.user.js")
 BEARER_PATHS = ("/api/sync/job", "/api/sync/claim", "/api/sync/ingest", "/api/sync/export", "/api/sync/export-plan", "/api/sync/finish")   # opened with a key of the platform (collector in a browser), not with a cookie
-ADMIN_ONLY = re.compile(r"^/api/(users|units|import|settings|backup|audit|ai|closing|sync/(keys|review|apply|settings)|reminders/(settings|preview|run|log))(/|$)")
+ADMIN_ONLY = re.compile(r"^/api/(users|units|orgs|import|settings|backup|audit|ai|closing|sync/(keys|review|apply|settings)|reminders/(settings|preview|run|log))(/|$)")
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -243,7 +243,7 @@ def api_dashboard(request: Request, by: str = "close", period: str = "", scope: 
         bad("scope: main, co или vm")
     c = connect()
     try:
-        return stats.dashboard(c, tasks.norm_by(by, me(request), grouping=True), period, scope) | {"updated": report.last_updates(c)}
+        return stats.dashboard(c, tasks.norm_by(by, me(request), grouping=True), period, scope, with_orgs=me(request)["role"] in auth.STAFF) | {"updated": report.last_updates(c)}
     finally:
         c.close()
 
@@ -272,6 +272,22 @@ def api_report(request: Request, month: str = "", by: str = "close", scope: str 
                     headers={"Content-Disposition": f'attachment; filename="hisobot-{month or "all"}{"" if scope == "main" else "-" + scope}.xlsx"'})
 
 
+@app.put("/api/orgs/{org_id}")
+async def api_org_update(request: Request, org_id: int):
+    """Rename an organization or change its head (administrator). The first organization cannot be switched off."""
+    b = await _json(request)
+    name = re.sub(r"\s+", " ", str(b.get("name") or "")).strip()
+    head = re.sub(r"\s+", " ", str(b.get("head") or "")).strip()
+    if not name or len(name) > 200 or len(head) > 80:
+        bad("Название организации обязательно (до 200 знаков), руководитель до 80 знаков")
+    with tx() as c:
+        if not c.execute("SELECT 1 FROM orgs WHERE id=?", (org_id,)).fetchone():
+            bad("Организация не найдена", 404)
+        c.execute("UPDATE orgs SET name=?, head=? WHERE id=?", (name, head, org_id))
+        audit(c, "org.update", "org", org_id, {"name": name[:80], "head": head})
+    return {"ok": True}
+
+
 def unit_list(c) -> list[dict]:
     """Active units in display order: a management, then its divisions."""
     rows = c.execute("SELECT id, num, name, parent_id FROM units WHERE active=1 ORDER BY sort, id").fetchall()
@@ -279,17 +295,21 @@ def unit_list(c) -> list[dict]:
 
 
 @app.get("/api/meta")
-def api_meta(request: Request):
-    """Lists for filters: people, document kinds and documents."""
+def api_meta(request: Request, org: int = 1):
+    """Lists for filters: people, document kinds and documents of ONE organization (the first by default; another one for the administrator and the specialist only),
+    and the organizations themselves (for them too)."""
     need_tasks(request)
+    staff = me(request)["role"] in auth.STAFF
+    org = org if staff else 1
     c = connect()
     try:
         people = [{"id": u["id"], "name": u["name"], "short": auth.short_name(u["name"])}
-                  for u in c.execute("SELECT id, name FROM users WHERE active=1 ORDER BY name")]
-        kinds = [r[0] for r in c.execute("SELECT DISTINCT kind FROM tasks ORDER BY kind")]
+                  for u in c.execute("SELECT id, name FROM users WHERE active=1 AND org_id=? ORDER BY name", (org,))]
+        kinds = [r[0] for r in c.execute("SELECT DISTINCT kind FROM tasks WHERE org_id=? ORDER BY kind", (org,))]
         docs = [{"doc": r["doc_no"], "kind": r["kind"], "n": r["n"]} for r in
-                c.execute("SELECT doc_no, kind, COUNT(*) n FROM tasks GROUP BY doc_no, kind ORDER BY n DESC, doc_no")]
-        return {"people": people, "kinds": kinds, "docs": docs, "units": unit_list(c)}
+                c.execute("SELECT doc_no, kind, COUNT(*) n FROM tasks WHERE org_id=? GROUP BY doc_no, kind ORDER BY n DESC, doc_no", (org,))]
+        orgs = [dict(r) for r in c.execute("SELECT id, num, name, head FROM orgs WHERE active=1 ORDER BY sort, id")] if staff else []
+        return {"people": people, "kinds": kinds, "docs": docs, "units": unit_list(c) if org == 1 else [], "orgs": orgs, "org": org}
     finally:
         c.close()
 
@@ -300,7 +320,10 @@ FILTER_KEYS = ("unit", "assignee", "status", "bucket", "kind", "doc", "q", "by",
 
 
 def filters(request: Request) -> dict:
-    return {k: request.query_params.get(k, "") for k in FILTER_KEYS}
+    f = {k: request.query_params.get(k, "") for k in FILTER_KEYS}
+    org = request.query_params.get("org", "1") if me(request)["role"] in auth.STAFF else "1"        # another organization is for the administrator and the specialist only
+    f["org"] = org if org.isdigit() else "1"
+    return f
 
 
 @app.get("/api/tasks")
@@ -414,6 +437,7 @@ async def api_task_create(request: Request):
     scope = str(b.get("scope") or "main")
     if scope not in site_import.SCOPES:
         bad("Неизвестная группа задач")
+    org = check_org(b.get("org") if isinstance(b.get("org"), int) else 1)
     kind, doc_no, point = (re.sub(r"\s+", " ", str(b.get(k) or "")).strip() for k in ("kind", "doc_no", "point"))
     if len(kind) > 60 or len(doc_no) > 200 or len(point) > 60:
         bad("Слишком длинное значение (вид до 60, документ до 200, пункт до 60 знаков)")
@@ -429,9 +453,9 @@ async def api_task_create(request: Request):
                 bad("Такого сотрудника нет или он отключён")
             assignee = u
         n = c.execute("SELECT COALESCE(MAX(CAST(substr(code, 2) AS INTEGER)), 0) FROM tasks WHERE manual=1 AND code GLOB 'M[0-9]*'").fetchone()[0] + 1
-        cur = c.execute("""INSERT INTO tasks(code, scope, seq, kind, doc_no, doc_date, point, text, due, close_date, assignee_id, assignee_raw, status, tag, manual, created_at, updated_at)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (f"M{n:05d}", scope, 0, kind, doc_no, doc_date, point, text, due, close, assignee["id"] if assignee else None, assignee["name"] if assignee else "", status, "", 1, now(), now()))
+        cur = c.execute("""INSERT INTO tasks(code, scope, org_id, seq, kind, doc_no, doc_date, point, text, due, close_date, assignee_id, assignee_raw, status, tag, manual, created_at, updated_at)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (f"M{n:05d}", scope, org, 0, kind, doc_no, doc_date, point, text, due, close, assignee["id"] if assignee else None, assignee["name"] if assignee else "", status, "", 1, now(), now()))
         audit(c, "task.create", "task", cur.lastrowid, {"code": f"M{n:05d}", "by_role": user["role"]})
         out = tasks.get_task(c, cur.lastrowid, user, False)
     out["can_edit"] = True
@@ -599,7 +623,7 @@ def user_row(r) -> dict:
     return {"id": r["id"], "login": r["login"], "name": r["name"], "short": auth.short_name(r["name"]), "role": r["role"],
             "active": bool(r["active"]), "excel_name": r["excel_name"], "tasks": r["n"], "open": r["o"],
             "unit_id": r["unit_id"], "unit": r["unit_name"] or "", "pw_set": bool(r["pw_set"]),
-            "tg_linked": bool(r["tg_chat_id"]), "tg_username": r["tg_username"], "remind": bool(r["remind"])}
+            "tg_linked": bool(r["tg_chat_id"]), "tg_username": r["tg_username"], "remind": bool(r["remind"]), "org_id": r["org_id"]}
 
 
 USERS_SQL = """SELECT u.*, (SELECT name FROM units WHERE id=u.unit_id) unit_name, (SELECT COUNT(*) FROM tasks WHERE assignee_id=u.id AND status != 'gone') n,
@@ -732,12 +756,23 @@ async def api_my_password(request: Request):
 
 # ---------------------------------------------------------------- import, settings, backup, audit
 
+def check_org(org) -> int:
+    """The organization must exist (and be active): an unknown number is refused, so a mistake never lands tasks in the wrong place."""
+    c = connect()
+    try:
+        if not isinstance(org, int) or not c.execute("SELECT 1 FROM orgs WHERE id=? AND active=1", (org,)).fetchone():
+            bad("Неизвестная организация")
+    finally:
+        c.close()
+    return org
+
+
 def ai_on() -> bool:
     return setting("ai_enabled") == "1"
 
 
 def import_files(datas: list[bytes], filename: str, user_id: int, dry: bool, due_from: str | None, due_to: str | None, ai: bool, suggest: bool = True,
-                 ours_out: set | None = None, mode: str = "base", overwrite: bool = False, replace: bool = False, confirm: bool = False, by_dept: bool = True, by_exec: bool = True, by_kind: bool = True, by_window: bool = True, scope: str = "main") -> dict:
+                 ours_out: set | None = None, mode: str = "base", overwrite: bool = False, replace: bool = False, confirm: bool = False, by_dept: bool = True, by_exec: bool = True, by_kind: bool = True, by_window: bool = True, scope: str = "main", org: int = 1) -> dict:
     """One import, shared by the screen (files picked by the administrator) and the collector (the list the site's own button makes).
     The files are ONE base (a list per section): they are read together and judged together.
     mode "base": the base load (new tasks are created, fields updated, a window of terms applies). mode "status": only the statuses of tasks already in the
@@ -758,9 +793,9 @@ def import_files(datas: list[bytes], filename: str, user_id: int, dry: bool, due
             raw_all = [r for d in datas for r in site_import._read_rows(d)]
             with tx() as c:
                 rows, warnings, report = site_import.read_rows(c, raw_all, None if status else due_from, None if status else due_to, present, by_dept, by_exec, by_kind,
-                                                               None if status else scope)      # the statuses of the lists go to the tasks of every group; a base load is for one group
+                                                               None if status else scope, org)      # the statuses of the lists go to the tasks of every group; a base load is for one group of one organization
                 if not status:
-                    report["absent"] = site_import.absent(c, {r["code"] for r in raw_all}, due_from, due_to, scope)[:200]
+                    report["absent"] = site_import.absent(c, {r["code"] for r in raw_all}, due_from, due_to, scope, org)[:200]
         else:
             if len(datas) > 1:
                 bad("Обработанный список загружается одним файлом")
@@ -773,13 +808,13 @@ def import_files(datas: list[bytes], filename: str, user_id: int, dry: bool, due
     if replace and not status:
         with tx() as c:
             present |= {r["code"] for r in rows}
-            gone = importer.absent_tasks(c, present, scope)                   # only the tasks of the group that is being loaded can go: the other groups are not in these files
-            total = c.execute("SELECT COUNT(*) FROM tasks WHERE status != 'gone' AND manual=0 AND scope=?", (scope,)).fetchone()[0]
+            gone = importer.absent_tasks(c, present, scope, org)             # only the tasks of the group and the organization that are being loaded can go: the others are not in these files
+            total = c.execute("SELECT COUNT(*) FROM tasks WHERE status != 'gone' AND manual=0 AND scope=? AND org_id=?", (scope, org)).fetchone()[0]
         limit = max(10, total // 4)
         if not dry and len(gone) > limit and not confirm:
             bad(f"Из базы уйдёт {len(gone)} из {total} задач (больше четверти): проверьте файлы (загружены ли все разделы?) и подтвердите снятие")
     with tx() as c:
-        summary = importer.apply(c, rows, warnings, filename or "export.xlsx", user_id, dry, mode="status" if status else "base", overwrite=overwrite, scope=scope)
+        summary = importer.apply(c, rows, warnings, filename or "export.xlsx", user_id, dry, mode="status" if status else "base", overwrite=overwrite, scope=scope, org=org)
     if replace and not status:
         summary["absent_tasks"] = {"count": len(gone), "total": total, "done": sum(g["status"] == "done" for g in gone), "needs_confirm": len(gone) > max(10, total // 4), "sample": gone[:50]}
         if not dry and gone:
@@ -800,7 +835,7 @@ def import_file(data: bytes, filename: str, user_id: int, dry: bool, due_from: s
 
 @app.post("/api/import")
 async def api_import(request: Request, file: list[UploadFile] = File(...), dry: int = 1, due_from: str = "", due_to: str = "", ai: int = 1, mode: str = "base",
-                     overwrite: int = 0, replace: int = 0, confirm: int = 0, f_dept: int = 1, f_exec: int = 1, f_kind: int = 1, f_window: int = 1, scope: str = "main"):
+                     overwrite: int = 0, replace: int = 0, confirm: int = 0, f_dept: int = 1, f_exec: int = 1, f_kind: int = 1, f_window: int = 1, scope: str = "main", org: int = 1):
     """The base load: the lists of the site (one per section, they are read together) or the old processed list. Only our departments, a window of terms,
     the closing dates are proposed. overwrite=1: the file wins over hand edits. replace=1: open tasks that are not in the loaded base leave the dashboard.
     mode=status: only the statuses of tasks that are already in the base."""
@@ -808,6 +843,7 @@ async def api_import(request: Request, file: list[UploadFile] = File(...), dry: 
         bad("mode: base или status")
     if scope not in site_import.SCOPES:
         bad("scope: main, co или vm")
+    check_org(org)
     if not file or len(file) > 10:
         bad("Нужно от 1 до 10 файлов")
     datas, total = [], 0
@@ -821,7 +857,7 @@ async def api_import(request: Request, file: list[UploadFile] = File(...), dry: 
     uid = me(request)["id"]
     # reading the files, the closing dates and the database work take seconds: they run in a thread, so that the other people's requests (the synchronisation of the others) are not held up
     return await run_in_threadpool(lambda: import_files(datas, name, uid, bool(dry), due_from or None, due_to or None, bool(ai), mode=mode, overwrite=bool(overwrite), replace=bool(replace),
-                                                          confirm=bool(confirm), by_dept=bool(f_dept), by_exec=bool(f_exec), by_kind=bool(f_kind), by_window=bool(f_window), scope=scope))
+                                                          confirm=bool(confirm), by_dept=bool(f_dept), by_exec=bool(f_exec), by_kind=bool(f_kind), by_window=bool(f_window), scope=scope, org=org))
 
 
 @app.get("/api/sync/export-plan")
@@ -906,7 +942,11 @@ def _clear_selection(src: dict) -> tuple[str, dict, dict]:
     """The part of the base that «Очистить базу» touches: a group, a year of the official term, a type and a document, all optional (nothing chosen = everything).
     Returns the WHERE, its parameters and the readable choice. A value that does not exist is refused, so a mistake never widens the erase."""
     where, p, said = ["1=1"], {}, {}
-    scope, year, kind, doc = (str(src.get(k) or "").strip() for k in ("scope", "year", "kind", "doc"))
+    scope, year, kind, doc, org = (str(src.get(k) or "").strip() for k in ("scope", "year", "kind", "doc", "org"))
+    if org:
+        if not org.isdigit():
+            bad("Неизвестная организация")
+        where.append("org_id = :org"); p["org"] = int(org); said["org"] = org
     if scope:
         if scope not in CLEAR_SCOPES:
             bad("Неизвестная группа задач")
@@ -934,6 +974,8 @@ def api_import_clear_info(request: Request):
         where, p, said = _clear_selection(dict(request.query_params))
         r = c.execute(f"SELECT COUNT(*) AS n, COALESCE(SUM(manual > 0), 0) AS m, COALESCE(SUM(status='gone'), 0) AS g FROM tasks WHERE {where}", p).fetchone()
         opts = {
+            "orgs": [{"v": str(r2["id"]), "label": f"{r2['num']} · {r2['name']}", "n": r2["n"]} for r2 in c.execute(
+                "SELECT o.id, o.num, o.name, (SELECT COUNT(*) FROM tasks t WHERE t.org_id=o.id) n FROM orgs o WHERE o.active=1 ORDER BY o.sort, o.id")],
             "scopes": [{"v": r2["scope"], "label": CLEAR_SCOPES.get(r2["scope"], r2["scope"]), "n": r2["n"]} for r2 in c.execute("SELECT scope, COUNT(*) n FROM tasks GROUP BY scope ORDER BY scope='main' DESC, scope")],
             "years": [{"v": r2["y"] or "none", "label": r2["y"] or "без срока", "n": r2["n"]} for r2 in c.execute(
                 "SELECT NULLIF(substr(COALESCE(due, ''), 1, 4), '') y, COUNT(*) n FROM tasks GROUP BY y ORDER BY y IS NULL, y")],

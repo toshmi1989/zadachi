@@ -1,6 +1,6 @@
 "use strict";
 /* Shared helpers: API, icons, formatting, router, toasts, drawer/modal, tooltip. No framework, no build. */
-const Z = { me: null, by: "close", mode: "count", meta: null };
+const Z = { me: null, by: "close", mode: "count", meta: null, org: 1, metaOrg: 1 };      // org: the organization of the lists (1 = the department with the structure; the others for the administrator and the specialist)
 try { Z.by = ["due", "strict"].includes(localStorage.getItem("by")) ? localStorage.getItem("by") : "close"; Z.mode = localStorage.getItem("mode") === "pct" ? "pct" : "count"; Z.scope = ["main", "co", "vm"].includes(localStorage.getItem("scope")) ? localStorage.getItem("scope") : "main"; } catch (e) {}
 
 const $ = (s, r) => (r || document).querySelector(s);
@@ -109,6 +109,16 @@ function scopeSeg(onChange) {
   const wrap = document.createElement("div"); wrap.className = "ctl sc";
   wrap.appendChild(seg(GROUPS, Z.scope, v => { setScope(v); onChange(v); }));
   wrap.title = GROUPS.map(g => g[1] + ": " + GROUP_HELP[g[0]]).join("\n");
+  return wrap;
+}
+
+/* the organization of a list: the first one (with the structure of departments) for everybody; the others only for the administrator and the specialist, one at a time, never mixed */
+function setOrg(v) { Z.org = +v > 0 ? +v : 1; }
+function orgSeg(orgs, onChange) {
+  if (!orgs || orgs.length < 2 || !["admin", "specialist"].includes(Z.me.role)) return null;
+  const wrap = document.createElement("div"); wrap.className = "ctl";
+  wrap.innerHTML = `<span>Организация:</span><select id="f-org" class="f" aria-label="Организация" style="max-width:420px">${orgs.map(o => `<option value="${o.id}"${o.id === Z.org ? " selected" : ""}>${esc(o.num)} · ${esc(o.name)}</option>`).join("")}</select>`;
+  $("#f-org", wrap).onchange = e => { setOrg(e.target.value); onChange(Z.org); };
   return wrap;
 }
 

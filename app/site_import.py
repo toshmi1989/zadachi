@@ -163,13 +163,13 @@ def suggest_unit(c, name: str, units=None) -> tuple[int | None, float]:
     return (best[1], best[0])
 
 
-def read(c, data: bytes, due_from: str | None, due_to: str | None, ours_out: set | None = None, by_dept: bool = True, by_exec: bool = True, by_kind: bool = True, scope: str | None = None) -> tuple[list[dict], list[str], dict]:
+def read(c, data: bytes, due_from: str | None, due_to: str | None, ours_out: set | None = None, by_dept: bool = True, by_exec: bool = True, by_kind: bool = True, scope: str | None = None, org: int = 1) -> tuple[list[dict], list[str], dict]:
     """(rows in the shape of importer.apply, warnings, report). due_from/due_to: only the terms of this window are taken (ISO dates, both ends included)."""
-    return read_rows(c, _read_rows(data), due_from, due_to, ours_out, by_dept, by_exec, by_kind, scope)
+    return read_rows(c, _read_rows(data), due_from, due_to, ours_out, by_dept, by_exec, by_kind, scope, org)
 
 
 def read_rows(c, raw_all: list[dict], due_from: str | None, due_to: str | None, ours_out: set | None = None, by_dept: bool = True, by_exec: bool = True,
-              by_kind: bool = True, scope: str | None = None) -> tuple[list[dict], list[str], dict]:
+              by_kind: bool = True, scope: str | None = None, org: int = 1) -> tuple[list[dict], list[str], dict]:
     """The same for rows that are already read: the rows of SEVERAL files (one list per section) are one base, so they are judged together.
     Which rows are taken is chosen by three independent filters (each can be switched off when the person has already selected the rows):
       by_dept - only the departments that are in the structure (or were matched to it by the person); a row of an employee we already know is taken as well;
@@ -177,11 +177,14 @@ def read_rows(c, raw_all: list[dict], due_from: str | None, due_to: str | None, 
       by_kind - no co-executors, and of the cabinet's list only the kept kind (used only when no scope is given);
       scope   - the group the files are loaded for: "main" (the ministry as the main executor), "co" (co-executor's tasks) or "vm" (the Cabinet's kinds other than «Қарор (Янги)»):
                 only the rows of that group are taken, the others are counted (skipped) and left for a load of their own; the groups never mix.
+    org     - the organization the files are loaded for. Only the first one (id 1) has the structure of units: for every other organization the rows are taken whole (no
+              department filter) and nobody is put into a unit of ours, so the organizations never mix.
     The departments are matched to the structure in any case (it puts people into their departments); a department that is not in the structure leaves its tasks
     in «Без отдела» when by_dept is off. due_from/due_to: only the terms of this window are taken (None = no window)."""
     raw = [r for r in raw_all if scope == "co" or not by_exec or executor_ok(r["exec"])]      # a co-executor's row has another body as the main executor: it is the role that makes it ours       # the main executor is another body: not ours, whatever the department says (and its department is not asked about)
-    aliases = load_aliases(c)
-    units = c.execute("SELECT id, name FROM units WHERE active=1").fetchall()
+    aliases = load_aliases(c) if org == 1 else {}
+    units = c.execute("SELECT id, name FROM units WHERE active=1").fetchall() if org == 1 else []
+    by_dept = by_dept and org == 1
     unit_name = {u["id"]: u["name"] for u in units}
     known = {}   # employees of ours (name -> unit of the user): their rows are ours even when the department name is not matched
     who_is = {}  # the same names -> the user
@@ -189,7 +192,7 @@ def read_rows(c, raw_all: list[dict], due_from: str | None, due_to: str | None, 
         for nm in (u["name"], u["excel_name"]):
             if nm:
                 who_is[auth.norm_name(nm)] = u
-                if u["unit_id"] is not None:
+                if u["unit_id"] is not None and org == 1:
                     known[auth.norm_name(nm)] = u["unit_id"]
     depts: dict[str, dict] = {}
     chosen: dict[str, dict] = {}
@@ -291,10 +294,10 @@ def read_rows(c, raw_all: list[dict], due_from: str | None, due_to: str | None, 
     return rows, warnings, report
 
 
-def absent(c, data_codes: set[str], due_from: str | None, due_to: str | None, scope: str = "main") -> list[dict]:
+def absent(c, data_codes: set[str], due_from: str | None, due_to: str | None, scope: str = "main", org: int = 1) -> list[dict]:
     """Open tasks of ours with a term in the window that the file does not contain at all: probably closed on the site (nothing is changed by this)."""
-    q = "SELECT code, doc_no, point, due FROM tasks WHERE status IN ('todo','progress') AND scope=?"
-    args: list = [scope]
+    q = "SELECT code, doc_no, point, due FROM tasks WHERE status IN ('todo','progress') AND scope=? AND org_id=?"
+    args: list = [scope, org]
     if due_from:
         q += " AND due >= ?"; args.append(due_from)
     if due_to:

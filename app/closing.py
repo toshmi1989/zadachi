@@ -87,7 +87,7 @@ class Model:
     def __init__(self, c):
         self.h = []
         for r in c.execute("""SELECT id, code, doc_no, text, due, close_date, created_at, assignee_raw FROM tasks
-                              WHERE close_date IS NOT NULL AND due IS NOT NULL AND close_src='' AND text != ''"""):
+                              WHERE org_id=1 AND close_date IS NOT NULL AND due IS NOT NULL AND close_src='' AND text != ''"""):
             due, close = _d(r["due"]), _d(r["close_date"])
             if not due or not close:
                 continue
@@ -264,7 +264,7 @@ def suggest(ids: list[int] | None = None, redo: bool = False, use_ai: bool = Tru
     c = connect()
     try:
         model = Model(c)
-        sql = "SELECT id, code, doc_no, text, due FROM tasks WHERE status IN ('todo','progress') AND due IS NOT NULL AND text != ''"
+        sql = "SELECT id, code, doc_no, text, due FROM tasks WHERE org_id=1 AND status IN ('todo','progress') AND due IS NOT NULL AND text != ''"
         sql += " AND (close_date IS NULL" + (" OR close_src != ''" if redo else "") + ")"
         args: list = []
         if ids:
