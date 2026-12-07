@@ -3,7 +3,7 @@ import re
 from datetime import date, timedelta
 
 from . import auth
-from .db import OPEN, STATUSES, now, setting, today, unit_tree_ids
+from .db import OPEN, STATUSES, audit, now, setting, today, unit_tree_ids
 
 BUCKETS = {
     "overdue": "Просрочено",
@@ -155,7 +155,7 @@ def row_out(r, by: str) -> dict:
         "status": r["status"], "tag": r["tag"], "bucket": bucket_of(r["status"], eff, t),
         "assignee_id": r["assignee_id"], "assignee": auth.short_name(r["a_name"]) if r["a_name"] else "",
         "assignee_name": r["a_name"] or "", "unit_id": r["a_unit"], "unit": r["unit_name"] or "", "assignee_raw": r["assignee_raw"], "done_at": r["done_at"], "edited": bool(r["edited"]), "manual": bool(r["manual"]), "by_code": r["manual"] == 2, "status_manual": bool(r["status_manual"]), "pending": r["manual"] == 2 and not r["text"],
-        "updated_at": r["updated_at"], "created_at": r["created_at"],
+        "updated_at": r["updated_at"], "created_at": r["created_at"], "org_id": r["org_id"],
     }
 
 
@@ -195,6 +195,17 @@ def get_task(c, task_id: int, user: dict, own_only: bool, by: str = "close") -> 
         """SELECT e.field, e.old, e.new, e.created_at, COALESCE(u.name, 'Автоматически') AS who FROM task_events e
            LEFT JOIN users u ON u.id = e.user_id WHERE e.task_id=? AND (? OR e.field NOT IN ('due', 'term')) ORDER BY e.id DESC LIMIT 100""", (task_id, user["role"] == "admin"))]   # the official term is not for employees: neither its changes
     return out
+
+
+def rehome(c) -> int:
+    """A task belongs to the organization of its responsible person: a task that stands in the first organization but whose responsible person belongs to another one (it was
+    added by its code, the site then named a person of another organization) moves to that organization, so that its people, its dashboard row and its list are the right ones.
+    Returns how many tasks moved."""
+    n = c.execute("""UPDATE tasks SET org_id = (SELECT u.org_id FROM users u WHERE u.id = tasks.assignee_id)
+                     WHERE org_id = 1 AND assignee_id IN (SELECT id FROM users WHERE org_id != 1)""").rowcount
+    if n:
+        audit(c, "tasks.rehome", "tasks", None, {"moved": n})
+    return n
 
 
 def split_term(c, task_id: int, new_due: str) -> int | None:

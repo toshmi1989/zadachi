@@ -338,6 +338,8 @@ def init_db() -> None:
         c.executescript(TRIGGERS)
         seed_orgs(c)
         seed_org_aliases(c)
+        from . import tasks as _tasks
+        _tasks.rehome(c)                                  # (idempotent) tasks that were added by code before the organizations and name a person of another one go to that organization
         seed_units(c)
         add_missing_units(c)
         remove_wrong_units(c)

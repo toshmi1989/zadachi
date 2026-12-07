@@ -202,7 +202,7 @@ async function openTask(id, onChange) {
   try { t = await api(`/api/tasks/${id}?by=${Z.by}`); } catch (e) { toast(e.message, "error"); return; }
   const admin = isAdmin();
   let people = [];
-  if (admin) { try { people = (await loadMeta()).people; } catch (e) {} }
+  if (admin) { try { people = (await loadMeta(t.org_id || Z.org)).people; } catch (e) {} }      // the people of the ORGANIZATION OF THE TASK
   let changed = false;
   const box = layer("drawer", `<div class="dr-h"><div><h2 id="dr-t"></h2><p class="hint" id="dr-s" style="margin:4px 0 0"></p></div><button class="icon-btn" data-x aria-label="Закрыть">${icon("x")}</button></div><div class="dr-b" id="dr-b"></div>`, () => { if (changed && onChange) onChange(); });
   $("[data-x]", box).onclick = () => box.close();

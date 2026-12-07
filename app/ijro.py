@@ -797,14 +797,15 @@ def fill_pending(c, data: bytes, filename: str, user_id: int | None) -> dict:
         return {"filled": 0, "pending": sorted(want)}
     for r in raw:
         r["code"] = str(r["code"]).upper()
-    rows, warnings, _report = site_import.read_rows(c, raw, None, None, None, False, False, False)      # no filters: these codes were asked for by a person
-    by_scope: dict[str, list] = {}
-    for r in rows:                                          # each row says which group it is (main, co-executor, the Cabinet's other kinds): the waiting task joins that group
-        by_scope.setdefault(r.get("scope") or "main", []).append(r)
-    for sc, rs in by_scope.items():
+    rows, warnings, _report = site_import.read_rows(c, raw, None, None, None, False, False, False, None, None)      # no filters: these codes were asked for by a person; the organization is found from the department
+    by_group: dict[tuple, list] = {}
+    for r in rows:                                          # each row says which group it is (main, co-executor, the Cabinet's other kinds) and which organization: the waiting task joins both
+        by_group.setdefault((r.get("scope") or "main", r.get("org", 1)), []).append(r)
+    for (sc, org), rs in by_group.items():
         codes = [r["code"] for r in rs]
-        c.execute(f"UPDATE tasks SET scope=? WHERE manual=2 AND text='' AND code IN ({','.join('?' * len(codes))})", [sc, *codes])
-        importer.apply(c, rs, warnings, filename or "fill.xlsx", user_id, False, mode="base", overwrite=True, scope=sc)
+        c.execute(f"UPDATE tasks SET scope=?, org_id=? WHERE manual=2 AND text='' AND code IN ({','.join('?' * len(codes))})", [sc, org, *codes])
+        importer.apply(c, rs, warnings, filename or "fill.xlsx", user_id, False, mode="base", overwrite=True, scope=sc, org=org)
+    tasks.rehome(c)
     left = pending_codes(c)
     return {"filled": len(want) - len(left), "pending": left}
 

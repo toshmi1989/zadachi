@@ -15,7 +15,7 @@ def admin():
     with TestClient(app) as c:
         c.post("/login", data={"login": "admin", "password": "secret123"}, follow_redirects=False)
         yield c
-        d = connect(); d.execute("DELETE FROM tasks WHERE code LIKE 'OR%' OR site_code LIKE 'OR%'"); d.execute("DELETE FROM users WHERE name LIKE 'Org %'"); d.commit(); d.close()
+        d = connect(); d.execute("DELETE FROM tasks WHERE code LIKE 'OR%' OR site_code LIKE 'OR%' OR code LIKE 'BRS1637%' OR site_code LIKE 'BRS1637%'"); d.execute("DELETE FROM users WHERE name LIKE 'Org %'"); d.commit(); d.close()
 
 
 def load_org(admin, rows, org, replace=0):
@@ -37,6 +37,7 @@ def test_the_six_organizations_are_there_and_the_first_is_the_department(admin):
 
 
 def test_the_list_can_be_sorted_by_the_day_a_task_appeared(admin):
+    load(admin, [row("OR0090", PRIMARY, "Org Alpha", "20.12.2026")])
     items = admin.get("/api/tasks?status=all&sort=created&dir=desc&size=50").json()["items"]
     assert items and all(t["created_at"] for t in items)
     assert [t["created_at"] for t in items] == sorted((t["created_at"] for t in items), reverse=True)           # the newest first: where a number came from
@@ -180,3 +181,37 @@ def test_a_chosen_organization_still_forces_every_row_into_it(admin):
     r = post(admin, [row("OR0301", PHARMA, "Org Eta", "10.12.2026")], dry=0, extra=AUTO + "&org=5")             # a given organization is not second-guessed
     assert r.status_code == 200 and {t["code"] for t in admin.get("/api/tasks?q=OR0301&status=all&org=5").json()["items"]} == {"OR0301"}
     assert not admin.get("/api/tasks?q=OR0301&status=all&org=6").json()["items"]
+
+
+def test_a_task_added_by_code_goes_to_the_organization_of_its_department(admin):
+    from test_site_import import export
+    admin.post("/api/tasks/by-codes", json={"codes": "BRS1637"})
+    before = totals(admin)[0]
+    h = {"authorization": "Bearer " + admin.post("/api/sync/keys", json={"name": "fill-org"}).json()["key"]}
+    r = admin.post("/api/sync/export?source=x&fill=1", content=export([row("BRS1637", SANEPID, "Org Theta", "31.12.2026", state="Бажарилган")]), headers=h).json()
+    assert r["filled"] == 1 and "BRS1637" not in r["pending"]
+    t3 = admin.get("/api/tasks?q=BRS1637&status=all&org=3").json()["items"]
+    assert len(t3) == 1 and t3[0]["assignee"] and not t3[0]["pending"]                                          # it is the third organization's task now, not the first one's
+    assert not admin.get("/api/tasks?q=BRS1637&status=all").json()["items"]                                    # and it is not in the first organization's list
+    card = admin.get(f"/api/tasks/{t3[0]['id']}").json()
+    assert card["org_id"] == 3
+    assert t3[0]["assignee_id"] in {p["id"] for p in admin.get("/api/meta?org=3").json()["people"]}           # the person is in the pickers of that organization
+    after = totals(admin)[0]
+    assert after["open"] == before["open"] - 1 and after["done"] == before["done"]                            # the waiting placeholder left the first organization (it was never its task)
+
+
+def test_a_task_of_the_first_organization_whose_person_belongs_to_another_moves_there(admin):
+    from app import tasks as tasks_mod
+    c = connect()
+    uid = c.execute("INSERT INTO users(login, name, password_hash, role, excel_name, created_at, org_id) VALUES ('org.rehome', 'Org Rehome', 'x', 'user', 'Org Rehome', '', 2)").lastrowid
+    own = c.execute("SELECT id FROM users WHERE org_id=1 AND role='user' LIMIT 1").fetchone()
+    c.execute("INSERT INTO tasks(code, seq, kind, doc_no, point, text, status, tag, manual, created_at, updated_at, assignee_id, org_id) VALUES ('OR0777', 0, '', '', '', 'Чужой', 'todo', '', 0, '', '', ?, 1)", (uid,))
+    if own:
+        c.execute("INSERT INTO tasks(code, seq, kind, doc_no, point, text, status, tag, manual, created_at, updated_at, assignee_id, org_id) VALUES ('OR0778', 0, '', '', '', 'Свой', 'todo', '', 0, '', '', ?, 1)", (own["id"],))
+    c.commit()
+    assert tasks_mod.rehome(c) == 1
+    c.commit()
+    rows = {r["code"]: r["org_id"] for r in c.execute("SELECT code, org_id FROM tasks WHERE code IN ('OR0777', 'OR0778')")}
+    c.close()
+    assert rows["OR0777"] == 2 and rows.get("OR0778", 1) == 1                                                    # only the misplaced one moved
+    c = connect(); c.execute("DELETE FROM tasks WHERE code IN ('OR0777', 'OR0778')"); c.execute("DELETE FROM users WHERE login='org.rehome'"); c.commit(); c.close()

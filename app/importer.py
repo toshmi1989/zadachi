@@ -351,6 +351,7 @@ def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int 
             c.execute(f"UPDATE tasks SET {', '.join(k + '=?' for k in diff)} WHERE id=?", (*diff.values(), cur_row["id"]))
     if not dry:
         store_ext(c, ext_pairs)
+        tasks.rehome(c)                                  # a task whose responsible person belongs to another organization goes to that organization
     summary = {"scope": scope, "rows": len(rows), "created": created, "updated": updated, "unchanged": same, "kept_manual": kept, "overwritten": overwritten, "term_moved": term_moved,
                "new_people": new_people, "warnings": warnings, "dry": dry, "mode": "base", "org": org}
     if not dry and log:
