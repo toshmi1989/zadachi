@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS orgs (
     sort INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1
 );
+-- the names of departments in the export of the site that stand for one of the other organizations (the same comparable form as unit_aliases)
+CREATE TABLE IF NOT EXISTS org_aliases (
+    alias_key TEXT PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES orgs(id)
+);
 -- the names of departments in the export of the site (Latin or Cyrillic, in one comparable form) and the unit of ours they stand for; unit_id NULL = not ours
 CREATE TABLE IF NOT EXISTS unit_aliases (
     alias_key TEXT PRIMARY KEY,
@@ -332,6 +337,7 @@ def init_db() -> None:
         c.executescript(INDEXES)
         c.executescript(TRIGGERS)
         seed_orgs(c)
+        seed_org_aliases(c)
         seed_units(c)
         add_missing_units(c)
         remove_wrong_units(c)
@@ -355,6 +361,27 @@ def seed_orgs(c) -> None:
         return
     for i, (name, head) in enumerate(ORGS_SEED, 1):
         c.execute("INSERT INTO orgs(id, num, name, head, sort) VALUES (?,?,?,?,?)", (i, i, name, head, i))
+
+
+ORG_ALIASES_SEED = {   # how the site writes the organizations in the column «Бўлим номи» of its lists (one name as the site gives it; the form is compared without alphabet and punctuation)
+    2: ["Standartlar va klinik qoʻllanmalarni ishlab chiqish va joriy qilish boshqarmasi"],
+    3: ["Санитария-епидемиологик осойишталик ва жамоат саломатлиги қўмитаси."],
+    4: ["Агентство по развитию фармацевтической отрасли"],
+    5: ["Саломатлик ва стратегик ривожланиш институти"],
+    6: ["Farmatsevtika mahsulotlari xavfsizligi markazi Davlat muassasasi"],
+}
+
+
+def seed_org_aliases(c) -> None:
+    """Once: the names the site uses for the other organizations, so that their lists are recognised without asking."""
+    if c.execute("SELECT 1 FROM settings WHERE key='org_aliases_seeded'").fetchone():
+        return
+    from . import site_import
+    for org_id, names in ORG_ALIASES_SEED.items():
+        if c.execute("SELECT 1 FROM orgs WHERE id=?", (org_id,)).fetchone():
+            for n in names:
+                c.execute("INSERT OR IGNORE INTO org_aliases(alias_key, org_id) VALUES (?,?)", (site_import.skeleton(n), org_id))
+    c.execute("INSERT INTO settings(key, value) VALUES ('org_aliases_seeded', '1')")
 
 
 def seed_units(c) -> None:

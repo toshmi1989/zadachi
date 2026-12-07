@@ -121,3 +121,41 @@ def test_an_unknown_organization_is_refused_and_the_clear_can_be_limited_to_one(
     assert r.status_code == 200 and r.json()["deleted"] == n2
     assert admin.get("/api/dashboard").json()["totals"] == before1                                              # the first organization has all its tasks
     assert admin.get("/api/tasks?org=2&status=all").json()["total"] == 0
+
+
+AUTO = "&f_dept=1&f_exec=0&f_kind=0&f_window=0&overwrite=1&replace=0&confirm=1"
+SANEPID = "Санитария-епидемиологик осойишталик ва жамоат саломатлиги қўмитаси."          # how the site writes the third organization (known from the start)
+PHARMA = "Farmatsevtika mahsulotlari xavfsizligi markazi Davlat muassasasi"                # ... and the sixth
+STRANGE = "Совсем Другое Ведомство"
+
+
+def test_the_organization_of_a_row_is_found_from_its_department_in_the_file(admin):
+    from test_site_import import post
+    first = totals(admin)[0]
+    r = post(admin, [row("OR0201", SANEPID, "Org Delta", "10.12.2026"), row("OR0202", PHARMA, "Org Epsilon", "11.12.2026"), row("OR0203", PHARMA, "Org Epsilon", "12.12.2026", state="Бажарилган"),
+                     row("OR0204", PRIMARY, "Org Alpha", "13.12.2026"), row("OR0205", STRANGE, "Org Zeta", "14.12.2026")], dry=0, extra=AUTO)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    codes = lambda org: {t["code"] for t in admin.get(f"/api/tasks?q=OR02&status=all&size=50&org={org}").json()["items"]}
+    assert codes(3) == {"OR0201"} and codes(6) == {"OR0202", "OR0203"}                                          # recognised by the name, no question asked
+    assert "OR0205" not in codes(1) | codes(2) | codes(3) | codes(4) | codes(5) | codes(6)                    # a name nobody knows is not loaded (not ours) until the person says whose it is
+    assert j["site"]["skipped"]["not_ours"] == 1 and {o["id"] for o in j["orgs"]} >= {3, 6}
+    assert j["site"]["by_org"]["3"] == 1 and j["site"]["by_org"]["6"] == 2
+    assert totals(admin)[0]["total"] == first["total"] + (1 if "OR0204" in codes(1) else 0)                    # nothing but the first organization's own row changed its numbers
+    # the person says that the strange name is the fourth organization: it is remembered, the next load needs no question
+    key = [d["key"] for d in j["site"]["departments"] if d["name"] == STRANGE][0]
+    assert admin.put("/api/import/aliases", json={"map": {key: "o:4"}}).status_code == 200
+    assert admin.put("/api/import/aliases", json={"map": {key: "o:1"}}).status_code == 400 and admin.put("/api/import/aliases", json={"map": {key: "o:99"}}).status_code == 400
+    r2 = post(admin, [row("OR0205", STRANGE, "Org Zeta", "14.12.2026")], dry=0, extra=AUTO)
+    assert r2.status_code == 200 and {t["code"] for t in admin.get("/api/tasks?q=OR0205&status=all&org=4").json()["items"]} == {"OR0205"}
+    assert r2.json()["site"]["departments"][0]["how"] == "org"
+    # ... and a later change of mind (the name is a unit of the first organization, or not ours) replaces it: the two kinds of answer exclude each other
+    assert admin.put("/api/import/aliases", json={"map": {key: None}}).status_code == 200
+    c = connect(); assert c.execute("SELECT COUNT(*) FROM org_aliases WHERE alias_key=?", (key,)).fetchone()[0] == 0; c.close()
+
+
+def test_a_chosen_organization_still_forces_every_row_into_it(admin):
+    from test_site_import import post
+    r = post(admin, [row("OR0301", PHARMA, "Org Eta", "10.12.2026")], dry=0, extra=AUTO + "&org=5")             # a given organization is not second-guessed
+    assert r.status_code == 200 and {t["code"] for t in admin.get("/api/tasks?q=OR0301&status=all&org=5").json()["items"]} == {"OR0301"}
+    assert not admin.get("/api/tasks?q=OR0301&status=all&org=6").json()["items"]

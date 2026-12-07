@@ -263,7 +263,7 @@ def absent_tasks(c, present: set, scope: str = "main", org: int = 1) -> list[dic
             if (r["site_code"] or r["code"]) not in present]
 
 
-def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int | None, dry: bool, mode: str = "base", overwrite: bool = False, scope: str = "main", org: int = 1) -> dict:
+def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int | None, dry: bool, mode: str = "base", overwrite: bool = False, scope: str = "main", org: int | None = 1, log: bool = True) -> dict:
     """mode "base": the base load (new tasks are created, fields are updated). mode "status": only the statuses, see apply_status.
     overwrite: the file wins over what the administrator edited by hand (the status and the responsible person, and the closing date when the file has one);
     otherwise a task with hand edits keeps them."""
@@ -353,7 +353,7 @@ def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int 
         store_ext(c, ext_pairs)
     summary = {"scope": scope, "rows": len(rows), "created": created, "updated": updated, "unchanged": same, "kept_manual": kept, "overwritten": overwritten, "term_moved": term_moved,
                "new_people": new_people, "warnings": warnings, "dry": dry, "mode": "base", "org": org}
-    if not dry:
+    if not dry and log:
         import json
         c.execute("INSERT INTO imports(user_id, filename, summary, created_at) VALUES (?,?,?,?)",
                   (user_id, filename[:200], json.dumps(summary, ensure_ascii=False), t))

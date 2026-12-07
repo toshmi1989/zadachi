@@ -772,7 +772,7 @@ def ai_on() -> bool:
 
 
 def import_files(datas: list[bytes], filename: str, user_id: int, dry: bool, due_from: str | None, due_to: str | None, ai: bool, suggest: bool = True,
-                 ours_out: set | None = None, mode: str = "base", overwrite: bool = False, replace: bool = False, confirm: bool = False, by_dept: bool = True, by_exec: bool = True, by_kind: bool = True, by_window: bool = True, scope: str = "main", org: int = 1) -> dict:
+                 ours_out: set | None = None, mode: str = "base", overwrite: bool = False, replace: bool = False, confirm: bool = False, by_dept: bool = True, by_exec: bool = True, by_kind: bool = True, by_window: bool = True, scope: str = "main", org: int | None = 1) -> dict:
     """One import, shared by the screen (files picked by the administrator) and the collector (the list the site's own button makes).
     The files are ONE base (a list per section): they are read together and judged together.
     mode "base": the base load (new tasks are created, fields updated, a window of terms applies). mode "status": only the statuses of tasks already in the
@@ -795,7 +795,8 @@ def import_files(datas: list[bytes], filename: str, user_id: int, dry: bool, due
                 rows, warnings, report = site_import.read_rows(c, raw_all, None if status else due_from, None if status else due_to, present, by_dept, by_exec, by_kind,
                                                                None if status else scope, org)      # the statuses of the lists go to the tasks of every group; a base load is for one group of one organization
                 if not status:
-                    report["absent"] = site_import.absent(c, {r["code"] for r in raw_all}, due_from, due_to, scope, org)[:200]
+                    report["absent"] = [a for o in (sorted({r["org"] for r in rows}) or [org if org is not None else 1])
+                                        for a in site_import.absent(c, {r["code"] for r in raw_all}, due_from, due_to, scope, o)][:200]
         else:
             if len(datas) > 1:
                 bad("Обработанный список загружается одним файлом")
@@ -803,18 +804,44 @@ def import_files(datas: list[bytes], filename: str, user_id: int, dry: bool, due
             present.update(r["code"] for r in rows)
     except importer.ImportError_ as e:
         bad(str(e))
+    # the rows go to their organizations: with a given organization all to it; with org=None every row to the organization its department names (see site_import.read_rows)
+    if status or not site:
+        groups = {(org if org is not None else 1): rows}
+    else:
+        groups = {}
+        for r in rows:
+            groups.setdefault(r.get("org", 1), []).append(r)
+        if not groups:
+            groups = {(org if org is not None else 1): []}
     gone: list[dict] = []
     total = 0
     if replace and not status:
         with tx() as c:
             present |= {r["code"] for r in rows}
-            gone = importer.absent_tasks(c, present, scope, org)             # only the tasks of the group and the organization that are being loaded can go: the others are not in these files
-            total = c.execute("SELECT COUNT(*) FROM tasks WHERE status != 'gone' AND manual=0 AND scope=? AND org_id=?", (scope, org)).fetchone()[0]
+            for o in groups:                                                 # only the tasks of the group and of the organizations that are in these files can go: nothing else is in them
+                gone += importer.absent_tasks(c, present, scope, o)
+                total += c.execute("SELECT COUNT(*) FROM tasks WHERE status != 'gone' AND manual=0 AND scope=? AND org_id=?", (scope, o)).fetchone()[0]
         limit = max(10, total // 4)
         if not dry and len(gone) > limit and not confirm:
             bad(f"Из базы уйдёт {len(gone)} из {total} задач (больше четверти): проверьте файлы (загружены ли все разделы?) и подтвердите снятие")
+    parts = []
     with tx() as c:
-        summary = importer.apply(c, rows, warnings, filename or "export.xlsx", user_id, dry, mode="status" if status else "base", overwrite=overwrite, scope=scope, org=org)
+        for o, rs in groups.items():
+            parts.append((o, importer.apply(c, rs, warnings, filename or "export.xlsx", user_id, dry, mode="status" if status else "base", overwrite=overwrite, scope=scope,
+                                            org=(None if status and org is None else o), log=len(groups) == 1)))
+        summary = dict(parts[0][1])
+        if len(parts) > 1:                                                   # several organizations in one load: one summary, one line in the history
+            for _o, s2 in parts[1:]:
+                for k in ("rows", "created", "updated", "unchanged", "kept_manual", "overwritten", "term_moved", "missing"):
+                    if k in s2:
+                        summary[k] = summary.get(k, 0) + s2[k]
+                summary["new_people"] = summary["new_people"] + s2["new_people"]
+            summary["org"] = None
+            if not dry:
+                import json as _json
+                c.execute("INSERT INTO imports(user_id, filename, summary, created_at) VALUES (?,?,?,?)", (user_id, (filename or "export.xlsx")[:200], _json.dumps(summary, ensure_ascii=False), now()))
+                audit(c, "import", "tasks", None, {"file": (filename or "")[:200], "created": summary["created"], "updated": summary["updated"], "people": len(summary["new_people"]), "orgs": sorted(groups)})
+        summary["orgs"] = [{"id": o, "created": s2.get("created", 0), "updated": s2.get("updated", 0), "unchanged": s2.get("unchanged", 0), "rows": s2.get("rows", 0)} for o, s2 in parts]
     if replace and not status:
         summary["absent_tasks"] = {"count": len(gone), "total": total, "done": sum(g["status"] == "done" for g in gone), "needs_confirm": len(gone) > max(10, total // 4), "sample": gone[:50]}
         if not dry and gone:
@@ -835,7 +862,7 @@ def import_file(data: bytes, filename: str, user_id: int, dry: bool, due_from: s
 
 @app.post("/api/import")
 async def api_import(request: Request, file: list[UploadFile] = File(...), dry: int = 1, due_from: str = "", due_to: str = "", ai: int = 1, mode: str = "base",
-                     overwrite: int = 0, replace: int = 0, confirm: int = 0, f_dept: int = 1, f_exec: int = 1, f_kind: int = 1, f_window: int = 1, scope: str = "main", org: int = 1):
+                     overwrite: int = 0, replace: int = 0, confirm: int = 0, f_dept: int = 1, f_exec: int = 1, f_kind: int = 1, f_window: int = 1, scope: str = "main", org: str = "auto"):
     """The base load: the lists of the site (one per section, they are read together) or the old processed list. Only our departments, a window of terms,
     the closing dates are proposed. overwrite=1: the file wins over hand edits. replace=1: open tasks that are not in the loaded base leave the dashboard.
     mode=status: only the statuses of tasks that are already in the base."""
@@ -843,7 +870,7 @@ async def api_import(request: Request, file: list[UploadFile] = File(...), dry: 
         bad("mode: base или status")
     if scope not in site_import.SCOPES:
         bad("scope: main, co или vm")
-    check_org(org)
+    org_n = None if org == "auto" else (check_org(int(org)) if org.isdigit() else bad("Неизвестная организация"))      # "auto": every row goes to the organization its department names
     if not file or len(file) > 10:
         bad("Нужно от 1 до 10 файлов")
     datas, total = [], 0
@@ -857,7 +884,7 @@ async def api_import(request: Request, file: list[UploadFile] = File(...), dry: 
     uid = me(request)["id"]
     # reading the files, the closing dates and the database work take seconds: they run in a thread, so that the other people's requests (the synchronisation of the others) are not held up
     return await run_in_threadpool(lambda: import_files(datas, name, uid, bool(dry), due_from or None, due_to or None, bool(ai), mode=mode, overwrite=bool(overwrite), replace=bool(replace),
-                                                          confirm=bool(confirm), by_dept=bool(f_dept), by_exec=bool(f_exec), by_kind=bool(f_kind), by_window=bool(f_window), scope=scope, org=org))
+                                                          confirm=bool(confirm), by_dept=bool(f_dept), by_exec=bool(f_exec), by_kind=bool(f_kind), by_window=bool(f_window), scope=scope, org=org_n))
 
 
 @app.get("/api/sync/export-plan")
@@ -913,18 +940,22 @@ async def api_sync_export(request: Request, source: str = "", last: int = 0, run
 
 @app.put("/api/import/aliases")
 async def api_import_aliases(request: Request):
-    """Which unit of ours a department name of the site stands for ({key: unit id}; null = not ours). Remembered for the next files."""
+    """Which unit of ours a department name of the site stands for ({key: unit id}; null = not ours; «o:N» = the other organization N). Remembered for the next files."""
     b = await _json(request)
     m = b.get("map")
     if not isinstance(m, dict) or not m:
         bad("Нечего сохранять")
     with tx() as c:
         ids = {r["id"] for r in c.execute("SELECT id FROM units")}
+        org_ids = {r["id"] for r in c.execute("SELECT id FROM orgs WHERE active=1 AND id != 1")}
         clean = {}
         for k, v in m.items():
             if not isinstance(k, str) or len(k) > 300:
                 bad("Неверное название отдела")
-            if v is not None and v not in ids:
+            if isinstance(v, str) and re.fullmatch(r"o:\d+", v):
+                if int(v[2:]) not in org_ids:
+                    bad("Неизвестная организация")
+            elif v is not None and v not in ids:
                 bad("Такого отдела у нас нет")
             clean[k] = v
         n = site_import.save_aliases(c, clean)
