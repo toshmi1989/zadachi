@@ -114,7 +114,7 @@ routes.dashboard = async function (page, params) {
     const done = v ? v.done : 0, open = v ? v.open : 0, n = done + open;
     if (!n) return `<td class="dc z${extra}"><span class="dash">—</span></td>`;
     const p = pc(done, n);
-    return `<td class="dc${extra}" data-tip="${esc(tip)}: выполнено ${done} из ${n} (${p}%)"><span class="cl"><b class="pc">${p}%</b><span class="of">из ${n}</span></span>${bar([[done, "ok"], [open, "no"]])}<span class="cnt">${chip(done, "ok", { ...a, st: "done" })}${chip(open, "no", { ...a, st: "open" }, v && v.over != null ? openTip(tip, open, v.over) : "")}</span></td>`;
+    return `<td class="dc${extra}" data-tip="${esc(tip)}: выполнено ${done} из ${n} (${p}%)"><span class="cl"><b class="pc">${p}%</b><span class="of">из ${n}</span></span>${bar([[done, "ok"], [open, "no"]])}<span class="cnt">${chip(done, "ok", { ...a, st: "done" })}${chip(open, "no", { ...a, st: "open" }, v && v.over != null ? openTip(tip, open, v.over) : "")}${extra.includes("sumc") && v && v.over != null ? chip(v.over, "ov", { ...a, st: "open", b: "overdue" }, `<b>${esc(tip)}</b>Просрочено: ${v.over} из ${open} не выполненных`) : ""}</span></td>`;
   }
   function nameCell(r, total) {
     if (total) return `<td><div class="um-n"><span class="chev off"></span><button type="button" class="pname" data-u=""><span><b>${esc(org1.name)}</b></span></button>${org1.head ? `<small class="rt">${esc(org1.head)}</small>` : ""}</div></td>`;
@@ -133,7 +133,7 @@ routes.dashboard = async function (page, params) {
   const rowCls = (r, total) => `r ${total ? "total" : r.level ? "kid" : "mgmt"}`;
   const who = (r, total) => total ? org1.name : unitLabel(r);
   const uOf = (r, total) => total ? "" : r.id;
-  const sumOf = r => ({ done: r.sum.done, open: r.sum.open });
+  const sumOf = r => ({ done: r.sum.done, open: r.sum.open, over: r.sum.over });      // the «Всего» column: done, not done, and of the not done those past their term
 
   const OKB = '<span class="lg"><i class="sw ok"></i>выполнено</span>', NOB = '<span class="lg"><i class="sw no"></i>не выполнено</span>';
   const HELP = {
@@ -252,6 +252,7 @@ routes.dashboard = async function (page, params) {
     p.org = ds.o || 1;                                                                    // the table of departments is the first organization's; a row of the other table names its own
     if (ds.u !== undefined && ds.u !== "") p.unit = ds.u;                                // "0" = without a department
     if (ds.st) p.status = ds.st;
+    if (ds.b) p.bucket = ds.b;                                                              // «просрочено»: the not done ones whose term has passed
     if (ds.ym === "none") p.term = "none"; else if (ds.ym) Object.assign(p, bounds(ds.ym)); else Object.assign(p, periodBounds(period));
     p.scope = Z.scope;      // the numbers are those of the chosen period: the list is too
     if (ds.k) p.kind = ds.k;

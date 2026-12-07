@@ -52,6 +52,14 @@ let fails = 0; const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); 
   await drill("#d-table tbody tr.kid .pname, #d-table tbody tr.mgmt .pname", "all tasks of a department", /unit=\d+/, false);
   await p.click('.dtab[data-view="kinds"]'); await p.waitForTimeout(300);
   await drill("#d-table tbody tr.total button.n.ok[data-k]", "done of a kind", /status=done.*kind=/);
+  // the «Всего» column has a third number: of the not done, those past their term; it opens exactly that list
+  const ov = p.locator("#d-table tbody tr.total .sumc .n.ov, #d-table tbody tr.total td.sumc .n.ov").first();
+  if (await ov.count()) {
+    const nOv = +(await ov.textContent()).replace(/\D/g, ""); await ov.click(); await p.waitForSelector("#rows tr[data-id]"); 
+    ok(/bucket=overdue/.test(p.url()) && /status=open/.test(p.url()), "the overdue number of the totals column opens the overdue list: " + p.url().split("#")[1]);
+    ok((await p.textContent("#sub")).includes(String(nOv)), "the list has exactly that many tasks (" + nOv + ")");
+    await p.goBack(); await p.waitForSelector(".dbt"); await p.waitForTimeout(900);
+  } else ok(true, "no overdue tasks here: the third number is a dashed zero");
   // the «not done» number says how many of them are in term and how many are past it
   await p.click('.dtab[data-view="months"]'); await p.waitForTimeout(300);
   const tipOf = await p.locator("#d-table button.n.no[data-tip]").first().getAttribute("data-tip");

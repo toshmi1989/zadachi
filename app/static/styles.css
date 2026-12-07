@@ -607,7 +607,7 @@ table.dbt{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;
 .dbt .pc{font-size:16px;font-weight:700;color:var(--ink)}.dbt .of{font-size:11.5px;color:var(--text-3);font-weight:500;white-space:nowrap}
 .dbt .cnt{display:flex;gap:6px;margin-top:7px}.dbt .cnt .n{flex:1}
 .dboard .n{display:inline-block;min-width:34px;padding:2px 8px;border-radius:3px;border:1px solid var(--rule);border-left-width:3px;background:var(--surface);color:var(--ink);font:inherit;font-size:12.5px;font-weight:700;text-align:center;cursor:pointer;transition:background .12s,border-color .12s}
-.dboard .n.ok{border-left-color:var(--ok)}.dboard .n.no{border-left-color:color-mix(in srgb,var(--no) 70%,var(--surface))}
+.dboard .n.ov{border-left-color:var(--c-overdue,#b42318);color:var(--c-overdue,#b42318)}.dboard .n.ok{border-left-color:var(--ok)}.dboard .n.no{border-left-color:color-mix(in srgb,var(--no) 70%,var(--surface))}
 .dboard .n.st{border-left-color:var(--ink);font-size:14px;padding:1px 9px}
 .dboard td.st-info .n.st,.dboard td.st-returned .n.st{border-left-color:var(--no)}
 .dboard td.st-unchecked .n.st,.dboard td.st-other .n.st{border-left-color:var(--c-later)}
