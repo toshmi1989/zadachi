@@ -1,0 +1,208 @@
+"""The EDO dashboard: lists of edo.ijro.uz from Excel, the matrix «employee × type of the document». It is a module of its own: the dashboard of the tasks does not change."""
+import io
+
+import openpyxl
+import pytest
+from fastapi.testclient import TestClient
+
+from app import edo
+from app.db import connect
+from app.main import app
+
+HEAD_IN = ["№", "Кириш рақами ва санаси", "Юборувчи", "Ҳужжатнинг қисқача мазмуни", "Мурожаатчи исми", "Журнал", "Бажариш муддати", "Топшириқ ҳолати", "Топшириқ тури",
+           "Топшириқ мазмуни", "Ижрочилар", "Асосий ижрочи ", "Асосий ижрочи жавоби", "Жавоб берилган вақт"]
+HEAD_SENT = ["№", "Ҳужжат рақами", "Кириш рақами ва санаси", "Юборувчи", "Ҳужжатнинг қисқача мазмуни", "Журнал", "Бажариш муддати", "Топшириқ ҳолати", "Топшириқ тури",
+             "Топшириқ мазмуни", "Ижрочилар", "Асосий ижрочи ", "Асосий ижрочи жавоби"]
+OD, PR, ND = "Бажарилмаган", "Бажарилмоқда", "Муддати белгиланманган"
+
+
+def inbox(*rows):
+    """(number+date, status, executors, main, due)"""
+    return [HEAD_IN] + [[i + 1, r[0], "Sender", "Summary " + r[0].split("\n")[0], None, "", r[4] if len(r) > 4 else "2026-12-05", r[1], "Ижро учун", "Content", r[2], r[3], "", ""] for i, r in enumerate(rows)]
+
+
+def sent(*rows):
+    """(doc id, number+date, status, executors, main)"""
+    return [HEAD_SENT] + [[i + 1, r[0], r[1], "-", "Summary " + r[1].split("\n")[0], "", "2026-12-05", r[2], "Ижро учун", "Content", r[3], r[4], ""] for i, r in enumerate(rows)]
+
+
+def book(rows) -> bytes:
+    wb = openpyxl.Workbook(); ws = wb.active
+    for r in rows:
+        ws.append(r)
+    b = io.BytesIO(); wb.save(b)
+    return b.getvalue()
+
+
+STAFF = [["Ўзбекистон Республикаси Соғлиқни сақлаш вазирлиги Ходимлар рўйхати", None], [None, None], ["№", "Ф.И.Ш"], ["Отдел А", None], [1, "BOBAYEV FARXOD FOZILOVICH"], [2, "XALILOV SHAHZOD BAXTIYOR O‘G‘LI"],
+         ["Отдел Б", None], [1, "NASIROVA RANO RAXIMOVNA"], [2, "OCHILOV AKMAL OMONOVICH"]]
+
+
+@pytest.fixture(scope="module")
+def admin():
+    with TestClient(app) as c:
+        c.post("/login", data={"login": "admin", "password": "secret123"}, follow_redirects=False)
+        yield c
+        d = connect()
+        d.execute("DELETE FROM edo_tasks"); d.execute("DELETE FROM edo_people"); d.execute("DELETE FROM edo_imports")
+        d.execute("DELETE FROM users WHERE login IN ('edo.spec', 'edo.user')")
+        d.commit(); d.close()
+
+
+def user_client(admin, login, role):
+    assert admin.post("/api/users", json={"name": "Edo " + login, "login": login, "role": role}).status_code == 200
+    uid = [u for u in admin.get("/api/users").json()["items"] if u["login"] == login][0]["id"]
+    pw = admin.post(f"/api/users/{uid}/password", json={}).json()["password"]
+    c = TestClient(app)
+    assert c.post("/login", data={"login": login, "password": pw}, follow_redirects=False).status_code in (200, 303)
+    return c
+
+
+def load(admin, section, lst, rows, dry=0):
+    r = admin.post("/api/edo/import", files={"file": ("x.xlsx", book(rows))}, data={"section": section, "list": lst, "dry": str(dry)})
+    return r
+
+
+def matrix(admin, section, who="main"):
+    return admin.get("/api/edo/dashboard", params={"section": section, "who": who}).json()
+
+
+def row_of(m, name_part):
+    return next(r for g in m["groups"] for r in g["rows"] if name_part.lower() in r["name"].lower())
+
+
+def test_the_type_of_a_document_is_the_code_after_its_number():
+    assert edo.code_of("14058-05") == "05" and edo.code_of("3007--XDFU") == "XDFU" and edo.code_of("2941--xdfu") == "XDFU" and edo.code_of("01/11826") == "/"
+    assert edo.code_of("8") == "" and edo.code_of("UN01552688") == "" and edo.code_of("") == ""
+    assert edo.split_number("14058-05\n2026-12-03") == ("14058-05", "2026-12-03") and edo.split_number("\n2026-12-04") == ("", "2026-12-04")
+
+
+def test_an_executor_is_found_by_the_surname_and_the_initials():
+    full = edo.name_key("XALILOV SHAHZOD BAXTIYOR O‘G‘LI")
+    assert edo.name_key("Sh.B.Xalilov") == full == ("xalilov", "s", "b")
+    assert edo.name_key("A.X.Xamrakulov") == edo.name_key("XAMRAKULOV AZIZBEK XAYRULLO-O‘G‘LI")
+    assert edo.name_key("M.N.Urinov") == edo.name_key("URINOV MIRSHOD NURXONOVICH")
+    assert edo.name_key("Davlat tibbiy sugʻurtasi jamgʻarmasi") is None and edo.name_key("Respublika ixtisoslashtirilgan gematologiya ilmiy-amaliy tibbiyot markazi") is None
+
+
+def test_the_staff_comes_from_a_file_with_the_departments_as_headings(admin):
+    r = admin.post("/api/edo/people/import", files={"file": ("s.xlsx", book(STAFF))}, data={"dry": "1"}).json()
+    assert r["count"] == 4 and r["groups"] == ["Отдел А", "Отдел Б"] and admin.get("/api/edo/people").json()["items"] == []     # a preview changes nothing
+    assert admin.post("/api/edo/people/import", files={"file": ("s.xlsx", book(STAFF))}, data={"dry": "0"}).status_code == 200
+    items = admin.get("/api/edo/people").json()["items"]
+    assert [p["grp"] for p in items] == ["Отдел А", "Отдел А", "Отдел Б", "Отдел Б"] and items[0]["name"].startswith("BOBAYEV")
+
+
+def test_a_file_of_another_list_is_refused(admin):
+    r = load(admin, "inbox", "overdue", sent(("PQ1", "14058-05\n2026-12-04", OD, "F.F.Bobayev", "F.F.Bobayev")))
+    assert r.status_code == 400 and "Юборилган" in r.json()["error"]
+    r = load(admin, "sent", "overdue", inbox(("14058-05\n2026-12-03", OD, "M.M.Karimov", "M.M.Karimov")))
+    assert r.status_code == 400 and "Ҳужжат рақами" in r.json()["error"]
+    r = admin.post("/api/edo/import", files={"file": ("x.xlsx", book([["a", "b"], [1, 2]]))}, data={"section": "inbox", "list": "overdue"})
+    assert r.status_code == 400 and "не список задач EDO" in r.json()["error"]
+    assert admin.post("/api/edo/import", files={"file": ("x.xlsx", b"not excel")}, data={"section": "inbox", "list": "overdue"}).status_code == 400
+
+
+def test_the_matrix_counts_the_tasks_of_each_employee_by_the_type_of_the_document(admin):
+    rows = sent(("A1", "14058-05\n2026-12-04", OD, "F.F.Bobayev", "F.F.Bobayev"), ("A2", "14059-05\n2026-12-04", PR, "F.F.Bobayev", "F.F.Bobayev"), ("A3", "3007--XDFU\n2026-12-02", PR, "Sh.B.Xalilov", "Sh.B.Xalilov"),
+                ("A4", "238-77\n2026-12-02", ND, "Sh.B.Xalilov", ""), ("A5", "01/11745\n2026-12-07", PR, "R.R.Nasirova", "R.R.Nasirova"), ("A6", "8\n2026-12-07", PR, "M.M.Karimov", "M.M.Karimov"))
+    prev = load(admin, "sent", "progress", rows, dry=1).json()
+    assert prev["dry"] and prev["rows"] == 6 and prev["created"] == 6 and prev["unknown_codes"] == [["77", 1]] and admin.get("/api/edo/dashboard?section=sent").json()["totals"]["t"] == 0
+    assert load(admin, "sent", "progress", rows).status_code == 200
+    m = matrix(admin, "sent")
+    assert m["totals"] == {"t": 6, "o": 1, "p": 4, "n": 1}
+    bob = row_of(m, "bobayev")
+    assert bob["cells"]["05"] == {"t": 2, "o": 1, "p": 1, "n": 0} and bob["sum"]["t"] == 2
+    assert row_of(m, "xalilov")["cells"]["XDFU"]["t"] == 1 and row_of(m, "xalilov")["cells"]["~"]["t"] == 1        # 77 is a code the dictionary does not know
+    assert row_of(m, "nasirova")["cells"]["/"]["t"] == 1
+    assert [t["code"] for t in m["types"]] == ["XDFU", "05", "/", "~"] and m["unknown_codes"] == [["77", 1]]
+    outside = [g for g in m["groups"] if g.get("outside")][0]["rows"]
+    assert [r["name"] for r in outside] == ["M.M.Karimov"]                                                       # not in the staff list: shown apart, not lost
+
+
+def test_a_task_without_a_main_executor_is_counted_for_every_executor_or_only_the_main_one_is_counted(admin):
+    m = matrix(admin, "sent", "main")
+    assert row_of(m, "xalilov")["sum"]["t"] == 2
+    load(admin, "inbox", "progress", inbox(("100-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova\nM.M.Karimov", "M.M.Karimov"), ("101-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova", "")))
+    main, every = matrix(admin, "inbox", "main"), matrix(admin, "inbox", "all")
+    assert row_of(main, "bobayev")["sum"]["t"] == 1 and row_of(main, "nasirova")["sum"]["t"] == 1          # the second task has no main executor: both people have it
+    assert row_of(every, "bobayev")["sum"]["t"] == 2 and row_of(every, "nasirova")["sum"]["t"] == 2
+    assert main["totals"]["t"] == every["totals"]["t"] == 2                                                   # «all tasks» never counts a task twice
+
+
+def test_a_load_is_the_whole_list_the_missing_rows_go_away(admin):
+    first = inbox(("200-05\n2026-12-01", OD, "M.M.Karimov", "M.M.Karimov"), ("201-05\n2026-12-01", OD, "M.M.Karimov", "M.M.Karimov"))
+    assert load(admin, "appeal", "overdue", first).json()["created"] == 2
+    again = load(admin, "appeal", "overdue", first).json()
+    assert (again["created"], again["unchanged"], again["removed"]) == (0, 2, 0)
+    second = inbox(("201-05\n2026-12-01", OD, "M.M.Karimov", "M.M.Karimov", "2026-12-20"), ("202-05\n2026-12-01", OD, "M.M.Karimov", "M.M.Karimov"))
+    prev = load(admin, "appeal", "overdue", second, dry=1).json()
+    assert (prev["created"], prev["updated"], prev["removed"]) == (1, 1, 1)
+    assert matrix(admin, "appeal")["totals"]["t"] == 2                                                         # the preview took nothing off
+    assert load(admin, "appeal", "overdue", second).status_code == 200
+    items = admin.get("/api/edo/tasks", params={"section": "appeal"}).json()["items"]
+    assert sorted(t["number"] for t in items) == ["201-05", "202-05"] and [t["due"] for t in items if t["number"] == "201-05"] == ["2026-12-20"]
+    hist = admin.get("/api/edo/state").json()["history"]
+    assert hist[0]["removed"] == 1 and hist[0]["section"] == "appeal"
+
+
+def test_the_same_document_in_both_lists_stays_two_tasks_and_two_identical_rows_stay_two(admin):
+    a = ("300-05\n2026-12-01", OD, "M.M.Karimov", "M.M.Karimov", "2026-12-05")
+    b = ("300-05\n2026-12-01", PR, "M.M.Karimov", "M.M.Karimov", "2027-01-05")
+    load(admin, "inbox", "overdue", inbox(a, a))
+    load(admin, "inbox", "progress", inbox(b))
+    items = admin.get("/api/edo/tasks", params={"section": "inbox", "type": "05"}).json()["items"]
+    assert len([t for t in items if t["number"] == "300-05"]) == 3
+    load(admin, "inbox", "progress", inbox(("100-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova\nM.M.Karimov", "M.M.Karimov"), ("101-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova", "")))
+    assert len([t for t in admin.get("/api/edo/tasks", params={"section": "inbox", "type": "05"}).json()["items"] if t["number"] == "300-05"]) == 2   # loading one list leaves the other
+
+
+def test_the_list_behind_a_number_of_the_matrix(admin):
+    m = matrix(admin, "sent")
+    bob = row_of(m, "bobayev")["key"]
+    r = admin.get("/api/edo/tasks", params={"section": "sent", "person": bob, "type": "05", "status": "overdue"}).json()
+    assert r["total"] == 1 and r["items"][0]["number"] == "14058-05" and r["items"][0]["status"] == "overdue" and r["items"][0]["executors"] == ["F.F.Bobayev"]
+    assert admin.get("/api/edo/tasks", params={"section": "sent", "type": "~"}).json()["total"] == 2          # a code the dictionary does not know (77) and a number without a code (8)
+    assert admin.get("/api/edo/tasks", params={"section": "sent", "status": "weird"}).status_code == 400
+
+
+def test_the_dictionary_of_the_codes_is_edited_by_the_administrator(admin):
+    types = admin.get("/api/edo/types").json()["items"]
+    assert {"code": "05", "name": "Vazirlik va idoralar"} in types and {"code": "/", "name": "Мурожаатлар (рақам 01/…)"} in types
+    assert admin.put("/api/edo/types", json={"items": [{"code": "05", "name": "A"}, {"code": "05", "name": "B"}]}).status_code == 400
+    assert admin.put("/api/edo/types", json={"items": [{"code": "bad code!", "name": "A"}]}).status_code == 400
+    assert admin.put("/api/edo/types", json={"items": []}).status_code == 400
+    new = types + [{"code": "-77", "name": "Ички буйруқ"}]
+    assert admin.put("/api/edo/types", json={"items": new}).status_code == 200
+    m = matrix(admin, "sent")
+    assert "77" in [t["code"] for t in m["types"]] and m["unknown_codes"] == [] and row_of(m, "xalilov")["cells"]["77"]["t"] == 1      # the meaning is looked up when the matrix is drawn
+    assert admin.put("/api/edo/types", json={"items": types}).status_code == 200
+
+
+def test_only_staff_see_edo_and_only_the_administrator_loads(admin):
+    spec, user = user_client(admin, "edo.spec", "specialist"), user_client(admin, "edo.user", "user")
+    assert spec.get("/api/edo/dashboard?section=sent").status_code == 200 and spec.get("/api/edo/tasks?section=sent").status_code == 200 and spec.get("/api/edo/state").status_code == 200
+    for c in (spec, user):
+        assert c.post("/api/edo/import", files={"file": ("x.xlsx", book(inbox(("1-05\n2026-12-01", OD, "A.B.Cde", "A.B.Cde"))))}, data={"section": "inbox", "list": "overdue", "dry": "0"}).status_code == 403
+        assert c.put("/api/edo/types", json={"items": [{"code": "05", "name": "x"}]}).status_code == 403
+        assert c.put("/api/edo/people", json={"items": []}).status_code == 403
+        assert c.delete("/api/edo/data").status_code == 403
+    assert user.get("/api/edo/dashboard?section=sent").status_code == 403 and user.get("/api/edo/tasks").status_code == 403 and user.get("/api/edo/state").status_code == 403
+
+
+def test_it_does_not_touch_the_tasks_dashboard(admin):
+    d = connect(); before = d.execute("SELECT COUNT(*) n FROM tasks").fetchone()["n"]; d.close()
+    dash = admin.get("/api/dashboard").json()["totals"]
+    load(admin, "inbox", "overdue", inbox(("999-05\n2026-12-01", OD, "M.M.Karimov", "M.M.Karimov")))
+    assert admin.delete("/api/edo/data").json()["removed"] > 0
+    d = connect(); assert d.execute("SELECT COUNT(*) n FROM tasks").fetchone()["n"] == before; d.close()
+    assert admin.get("/api/dashboard").json()["totals"] == dash and matrix(admin, "inbox")["totals"]["t"] == 0
+
+
+def test_the_staff_can_be_edited_by_hand_with_the_names_as_the_site_writes_them(admin):
+    assert admin.put("/api/edo/people", json={"items": [{"name": "banana", "grp": "X"}]}).status_code == 400
+    assert admin.put("/api/edo/people", json={"items": [{"name": "M.M.Karimov", "grp": "Руководство"}, {"name": "BOBAYEV FARXOD FOZILOVICH", "grp": "Отдел А"}]}).json()["count"] == 2
+    load(admin, "inbox", "overdue", inbox(("1-05\n2026-12-01", OD, "M.M.Karimov", "M.M.Karimov")))
+    m = matrix(admin, "inbox")
+    assert row_of(m, "karimov")["sum"]["t"] == 1 and not [g for g in m["groups"] if g.get("outside")]
+    admin.delete("/api/edo/data")

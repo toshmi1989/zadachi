@@ -1,0 +1,603 @@
+"""EDO dashboard: the lists of tasks of edo.ijro.uz, loaded from Excel, and the matrix «employee × type of the document».
+
+This module is separate from the dashboard of the tasks: it has its own tables (edo_*), its own routes (/api/edo/...) and its own settings,
+so nothing that already works is touched.
+
+Three sections (the lists of the site), two files each (the status of the list):
+  inbox   «Ижро учун»      what came to the head for execution
+  appeal  «Мурожаатлар»    appeals of the citizens
+  sent    «Юборилган»      what the head has sent to the employees
+  lists:  overdue «Бажарилмаган», progress «Бажарилмоқда»
+
+A load is a snapshot of ONE list of ONE section: the rows of that list that are not in the new file are taken off, the others are added or refreshed
+(the same document can have a row in both lists: a task with two terms, one passed and one not).
+The type of a task is the code after the number of the document («14058-05» is 05, «3007--XDFU» is XDFU, «01/11826» is an appeal); the meaning of the codes is a
+dictionary that the administrator edits. The employee is found by the name of the executor («M.M.Karimov» is KARIMOV M... M...) in the list of the staff.
+"""
+import hashlib
+import io
+import re
+from datetime import datetime
+
+from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.responses import JSONResponse
+
+from . import auth
+from .db import audit, connect, now, tx
+
+router = APIRouter(prefix="/api/edo")
+
+SECTIONS = {"inbox": "Ижро учун", "appeal": "Мурожаатлар", "sent": "Юборилган"}
+LISTS = {"overdue": "Бажарилмаган", "progress": "Бажарилмоқда"}
+STATUS_OF = {"бажарилмаган": "overdue", "бажарилмоқда": "progress", "муддати белгиланманган": "nodue"}
+OTHER = "~"                                  # the column «Прочие»: a code the dictionary does not know, or no code at all
+MAX_UPLOAD = 20 * 1024 * 1024
+
+# what the customer gave (and what the lists of the site show); 06 is named twice in the list the customer sent, the site calls the code 06 «Маҳаллий давлат ҳокимияти органлари»
+TYPES_SEED = [
+    ("XDFU", "Xizmatda foydalanish uchun"), ("YT", "Yuqori tashkilotlar"), ("01", "Олий Мажлис Сенатининг Девони"), ("02", "Президент Администрацияси"),
+    ("03", "Вазирлар Маҳкамаси"), ("04", "Sud va huquqiy-tartibot organlari"), ("05", "Vazirlik va idoralar"), ("06", "Маҳаллий давлат ҳокимияти органлари"),
+    ("07", "Sog'liqni saqlash vazirligi tashkilotlари".replace("и", "i") if False else "Sog'liqni saqlash vazirligi tashkilotlari"),
+    ("08", "Boshqa davlatdan kelgan hujjatlar"), ("/", "Мурожаатлар (рақам 01/…)"),
+]
+
+TABLES = """
+CREATE TABLE IF NOT EXISTS edo_tasks (
+    id INTEGER PRIMARY KEY,
+    section TEXT NOT NULL,
+    list TEXT NOT NULL,
+    key TEXT NOT NULL,
+    number TEXT NOT NULL DEFAULT '',
+    doc_date TEXT NOT NULL DEFAULT '',
+    doc_id TEXT NOT NULL DEFAULT '',
+    code TEXT NOT NULL DEFAULT '',
+    sender TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    applicant TEXT NOT NULL DEFAULT '',
+    journal TEXT NOT NULL DEFAULT '',
+    due TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'progress',
+    kind TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    executors TEXT NOT NULL DEFAULT '',
+    main_exec TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL DEFAULT '',
+    answered_at TEXT NOT NULL DEFAULT '',
+    loaded_at TEXT NOT NULL,
+    UNIQUE (section, list, key)
+);
+CREATE INDEX IF NOT EXISTS edo_tasks_section ON edo_tasks(section, list);
+CREATE TABLE IF NOT EXISTS edo_types (code TEXT PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS edo_people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, grp TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS edo_imports (
+    id INTEGER PRIMARY KEY, section TEXT NOT NULL, list TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '',
+    rows INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
+    user_id INTEGER, created_at TEXT NOT NULL
+);
+"""
+
+
+def init() -> None:
+    with tx() as c:
+        c.executescript(TABLES)
+        if not c.execute("SELECT 1 FROM edo_types LIMIT 1").fetchone():
+            c.executemany("INSERT INTO edo_types(code, name, sort) VALUES (?,?,?)", [(code, name, i) for i, (code, name) in enumerate(TYPES_SEED)])
+
+
+class EdoError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        self.message, self.status = message, status
+
+
+# ---------------------------------------------------------------- reading a number, a name
+
+def _apos(s: str) -> str:
+    return (s or "").replace("‘", "'").replace("’", "'").replace("ʻ", "'").replace("ʼ", "'").replace("`", "'")
+
+
+def split_number(cell) -> tuple[str, str]:
+    """«14058-05\\n2026-12-03» -> ('14058-05', '2026-12-03'); a date that is not a date stays out."""
+    parts = [p.strip() for p in str(cell or "").replace("\r", "").split("\n")]
+    number = parts[0] if parts else ""
+    day = next((p for p in parts[1:] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p)), "")
+    return number, day
+
+
+def code_of(number: str) -> str:
+    """The type of the document by its number: «14058-05» -> 05, «3007--XDFU» -> XDFU, «01/11826» -> '/' (an appeal), «8» or «UN01552688» -> '' (no code)."""
+    n = (number or "").strip()
+    if re.match(r"^\d+/", n):
+        return "/"
+    m = re.search(r"-+([A-Za-z]+|\d+)$", n)
+    return m.group(1).upper() if m else ""
+
+
+def day_of(v) -> str:
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d")
+    s = str(v or "").strip()
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", s)
+    if m:
+        return m.group(1)
+    m = re.match(r"(\d{2})\.(\d{2})\.(\d{4})", s)
+    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else ""
+
+
+def name_key(s: str) -> tuple[str, str, str] | None:
+    """(surname, first initial, second initial) of «M.M.Karimov», «Sh.B.Xalilov» or the full «XALILOV SHAHZOD BAXTIYOR O‘G‘LI»; None for what is not a person."""
+    s = _apos(s).strip()
+    if not s:
+        return None
+    if "." in s:
+        pieces = [p.strip() for p in s.split(".") if p.strip()]
+        if len(pieces) >= 2 and all(re.fullmatch(r"[A-Za-zА-Яа-я']{1,3}", p) for p in pieces[:-1]) and len(pieces[-1]) > 1:
+            ini = [p[0].casefold() for p in pieces[:-1]]
+            return pieces[-1].casefold(), ini[0], ini[1] if len(ini) > 1 else ""
+        return None
+    tokens = s.split()
+    if len(tokens) < 2 or len(tokens) > 5:
+        return None
+    cut = {"o'g'li", "ogli", "o'g'l", "qizi", "kizi", "ugli", "оғли", "қизи"}
+    rest = [t for t in tokens[1:] if t.casefold() not in cut]
+    if not all(t[0].isupper() for t in [tokens[0]] + rest):          # «Davlat tibbiy sug‘urta jamg‘armasi» is an organization, not a person
+        return None
+    return tokens[0].casefold(), rest[0][0].casefold(), rest[1][0].casefold() if len(rest) > 1 else ""
+
+
+def split_execs(s) -> list[str]:
+    return [p.strip() for p in str(s or "").replace("\r", "").split("\n") if p.strip()]
+
+
+class Staff:
+    """The staff list: an executor of a task is found by the surname and the initials."""
+
+    def __init__(self, c):
+        self.people = [dict(r) for r in c.execute("SELECT id, name, grp, sort FROM edo_people ORDER BY sort, id")]
+        self.exact, self.loose = {}, {}
+        for p in self.people:
+            k = name_key(p["name"])
+            if k:
+                self.exact.setdefault(k, p["id"])
+                self.loose.setdefault((k[0], k[1]), []).append(p["id"])
+
+    def find(self, name: str) -> int | None:
+        k = name_key(name)
+        if not k:
+            return None
+        if k in self.exact:
+            return self.exact[k]
+        ids = self.loose.get((k[0], k[1]))
+        return ids[0] if ids and len(ids) == 1 and not k[2] else None
+
+
+# ---------------------------------------------------------------- reading a file
+
+HEAD = {"num": "кириш рақами ва санаси", "doc": "ҳужжат рақами", "sender": "юборувчи", "summary": "ҳужжатнинг қисқача мазмуни", "applicant": "мурожаатчи исми",
+        "journal": "журнал", "due": "бажариш муддати", "status": "топшириқ ҳолати", "kind": "топшириқ тури", "content": "топшириқ мазмуни",
+        "execs": "ижрочилар", "main": "асосий ижрочи", "answer": "асосий ижрочи жавоби", "answered": "жавоб берилган вақт"}
+
+
+def _cell(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M:%S")
+    return str(v).strip()
+
+
+def read_rows(data: bytes, section: str) -> list[dict]:
+    import openpyxl
+
+    if section not in SECTIONS:
+        raise EdoError("Неизвестный раздел")
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception:
+        raise EdoError("Файл не открывается: нужен Excel (.xlsx), выгруженный с сайта")
+    ws = wb.worksheets[0]
+    it = ws.iter_rows(values_only=True)
+    head = None
+    for row in it:
+        names = [re.sub(r"\s+", " ", str(x or "")).strip().casefold() for x in row]
+        if "топшириқ ҳолати" in names and ("ижрочилар" in names or "асосий ижрочи" in names):
+            head = {n: i for i, n in enumerate(names) if n}
+            break
+    if head is None:
+        raise EdoError("Это не список задач EDO: в файле нет колонок «Топшириқ ҳолати» и «Ижрочилар»")
+    col = {k: head.get(v) for k, v in HEAD.items()}
+    if col["num"] is None and col["doc"] is None:
+        raise EdoError("В файле нет колонки «Кириш рақами ва санаси»")
+    has_doc = col["doc"] is not None
+    if section == "sent" and not has_doc:
+        raise EdoError("Это файл не раздела «Юборилган»: в нём нет колонки «Ҳужжат рақами». Похоже, это «Ижро учун» или «Мурожаатлар»")
+    if section != "sent" and has_doc:
+        raise EdoError("Это файл раздела «Юборилган» (есть колонка «Ҳужжат рақами»): загрузите его в раздел «Юборилган»")
+
+    def get(row, k):
+        i = col.get(k)
+        return row[i] if i is not None and i < len(row) else None
+
+    out = []
+    for row in it:
+        if not any(x not in (None, "") for x in row):
+            continue
+        number_cell = get(row, "num")
+        number, day = split_number(number_cell)
+        execs = split_execs(get(row, "execs"))
+        main = _cell(get(row, "main"))
+        if not number and not day and not execs and not main:
+            continue
+        status_text = _cell(get(row, "status"))
+        out.append({"number": number, "doc_date": day, "doc_id": _cell(get(row, "doc")), "sender": _cell(get(row, "sender")), "summary": _cell(get(row, "summary")),
+                    "applicant": _cell(get(row, "applicant")), "journal": _cell(get(row, "journal")), "due": day_of(get(row, "due")),
+                    "status_text": status_text, "kind": _cell(get(row, "kind")), "content": _cell(get(row, "content")), "executors": "\n".join(execs), "main_exec": main,
+                    "answer": _cell(get(row, "answer")), "answered_at": _cell(get(row, "answered"))})
+    return out
+
+
+def _fields_key(r: dict) -> str:
+    raw = "\x1f".join([r["number"], r["doc_date"], r["doc_id"], r["summary"][:160], r["content"][:160], r["executors"], r["main_exec"], r["sender"][:80]])
+    return hashlib.sha1(raw.encode()).hexdigest()[:20]
+
+
+def with_keys(rows: list[dict]) -> list[dict]:
+    """A key that does not change when the status or the term of a task changes (so a refreshed list updates the task); two identical rows stay two tasks."""
+    seen: dict[str, int] = {}
+    for r in rows:
+        base = _fields_key(r)
+        seen[base] = seen.get(base, 0) + 1
+        r["key"] = f"{base}.{seen[base]}"
+    return rows
+
+
+def import_rows(c, section: str, lst: str, rows: list[dict], filename: str, dry: bool) -> dict:
+    if lst not in LISTS:
+        raise EdoError("Неизвестный список")
+    with_keys(rows)
+    stamp = now()
+    types = {r["code"]: r["name"] for r in c.execute("SELECT code, name FROM edo_types")}
+    staff = Staff(c)
+    existing = {r["key"]: dict(r) for r in c.execute("SELECT * FROM edo_tasks WHERE section=? AND list=?", (section, lst))}
+    created = updated = unchanged = 0
+    status_counts = {"overdue": 0, "progress": 0, "nodue": 0}
+    unknown, outside = {}, {}
+    new_keys = set()
+    for r in rows:
+        status = STATUS_OF.get(re.sub(r"\s+", " ", r["status_text"]).casefold(), "overdue" if lst == "overdue" else "progress")
+        r["status"] = status
+        r["code"] = code_of(r["number"])
+        status_counts[status] += 1
+        if r["code"] and r["code"] not in types:
+            unknown[r["code"]] = unknown.get(r["code"], 0) + 1
+        for who in ([r["main_exec"]] if r["main_exec"] else split_execs(r["executors"])):
+            if staff.find(who) is None:
+                outside[who] = outside.get(who, 0) + 1
+        new_keys.add(r["key"])
+        old = existing.get(r["key"])
+        if not old:
+            created += 1
+        elif (old["status"] == status and old["due"] == r["due"] and old["answer"] == r["answer"] and old["answered_at"] == r["answered_at"]
+              and old["kind"] == r["kind"] and old["journal"] == r["journal"] and old["applicant"] == r["applicant"]):
+            unchanged += 1
+        else:
+            updated += 1
+    gone = [k for k in existing if k not in new_keys]
+    summary = {"section": section, "list": lst, "rows": len(rows), "created": created, "updated": updated, "unchanged": unchanged, "removed": len(gone),
+               "statuses": status_counts, "unknown_codes": sorted(unknown.items(), key=lambda x: -x[1])[:12],
+               "outside": sorted(outside.items(), key=lambda x: -x[1])[:8], "dry": dry}
+    if dry:
+        return summary
+    for k in gone:
+        c.execute("DELETE FROM edo_tasks WHERE section=? AND list=? AND key=?", (section, lst, k))
+    for r in rows:
+        c.execute("""INSERT INTO edo_tasks(section, list, key, number, doc_date, doc_id, code, sender, summary, applicant, journal, due, status, kind, content, executors,
+                                           main_exec, answer, answered_at, loaded_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     ON CONFLICT(section, list, key) DO UPDATE SET number=excluded.number, doc_date=excluded.doc_date, doc_id=excluded.doc_id, code=excluded.code,
+                        sender=excluded.sender, summary=excluded.summary, applicant=excluded.applicant, journal=excluded.journal, due=excluded.due, status=excluded.status,
+                        kind=excluded.kind, content=excluded.content, executors=excluded.executors, main_exec=excluded.main_exec, answer=excluded.answer,
+                        answered_at=excluded.answered_at, loaded_at=excluded.loaded_at""",
+                  (section, lst, r["key"], r["number"], r["doc_date"], r["doc_id"], r["code"], r["sender"], r["summary"], r["applicant"], r["journal"], r["due"], r["status"],
+                   r["kind"], r["content"], r["executors"], r["main_exec"], r["answer"], r["answered_at"], stamp))
+    user = auth.CURRENT.get()
+    c.execute("INSERT INTO edo_imports(section, list, filename, rows, created, updated, removed, user_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+              (section, lst, filename[:200], len(rows), created, updated, len(gone), user["id"] if user else None, stamp))
+    audit(c, "edo.import", "edo", None, {"section": section, "list": lst, "rows": len(rows), "created": created, "removed": len(gone)})
+    return summary
+
+
+# ---------------------------------------------------------------- the matrix
+
+def owners(row: dict, who: str) -> list[str]:
+    """Whose task it is: the main executor (when the task has none, all its executors), or all the executors."""
+    execs = split_execs(row["executors"])
+    if who == "all":
+        return execs or ([row["main_exec"]] if row["main_exec"] else [])
+    if row["main_exec"]:
+        return [row["main_exec"]]
+    return execs
+
+
+def _bucket(row: dict, types: dict) -> str:
+    return row["code"] if row["code"] and row["code"] in types else OTHER
+
+
+def _tally(cell: dict, status: str) -> None:
+    cell["t"] += 1
+    cell[{"overdue": "o", "progress": "p", "nodue": "n"}.get(status, "p")] += 1
+
+
+def _new() -> dict:
+    return {"t": 0, "o": 0, "p": 0, "n": 0}
+
+
+def matrix(c, section: str, who: str) -> dict:
+    if section not in SECTIONS:
+        raise EdoError("Неизвестный раздел")
+    who = "all" if who == "all" else "main"
+    types = {r["code"]: r["name"] for r in c.execute("SELECT code, name FROM edo_types ORDER BY sort, code")}
+    staff = Staff(c)
+    rows = [dict(r) for r in c.execute("SELECT * FROM edo_tasks WHERE section=?", (section,))]
+    person: dict[str, dict] = {}                           # key -> {cells, sum}
+    outside_names: dict[str, str] = {}
+    totals, by_type, unknown = _new(), {}, {}
+    for r in rows:
+        b = _bucket(r, types)
+        _tally(totals, r["status"])
+        _tally(by_type.setdefault(b, _new()), r["status"])
+        if r["code"] and b == OTHER:
+            unknown[r["code"]] = unknown.get(r["code"], 0) + 1
+        mine = []
+        for name in owners(r, who):
+            pid = staff.find(name)
+            key = f"p{pid}" if pid else "x:" + name
+            if not pid:
+                outside_names[key] = name
+            if key not in mine:
+                mine.append(key)
+        for key in (mine or ["x:"]):
+            p = person.setdefault(key, {"cells": {}, "sum": _new()})
+            _tally(p["cells"].setdefault(b, _new()), r["status"])
+            _tally(p["sum"], r["status"])
+    used = [code for code in types if code in by_type] + ([OTHER] if OTHER in by_type else [])
+    groups, order = [], []
+    for p in staff.people:
+        if p["grp"] not in order:
+            order.append(p["grp"])
+            groups.append({"name": p["grp"], "rows": []})
+        g = groups[order.index(p["grp"])]
+        d = person.get(f"p{p['id']}", {"cells": {}, "sum": _new()})
+        g["rows"].append({"key": f"p{p['id']}", "name": p["name"], "cells": d["cells"], "sum": d["sum"]})
+    out_rows = [{"key": k, "name": outside_names.get(k, "Без исполнителя"), "cells": v["cells"], "sum": v["sum"]} for k, v in person.items() if not k.startswith("p")]
+    out_rows.sort(key=lambda r: -r["sum"]["t"])
+    if out_rows:
+        groups.append({"name": "", "outside": True, "rows": out_rows})
+    last = {lst: (c.execute("SELECT MAX(loaded_at) m, COUNT(*) n FROM edo_tasks WHERE section=? AND list=?", (section, lst)).fetchone()) for lst in LISTS}
+    return {"section": section, "who": who, "totals": totals, "types": [{"code": k, "name": types.get(k, "Прочие")} for k in used], "by_type": by_type,
+            "groups": groups, "unknown_codes": sorted(unknown.items(), key=lambda x: -x[1])[:12],
+            "loaded": {lst: {"at": r["m"] or "", "rows": r["n"]} for lst, r in last.items()}}
+
+
+def task_out(r) -> dict:
+    return {"id": r["id"], "number": r["number"], "doc_date": r["doc_date"], "doc_id": r["doc_id"], "code": r["code"], "sender": r["sender"], "summary": r["summary"],
+            "applicant": r["applicant"], "journal": r["journal"], "due": r["due"], "status": r["status"], "kind": r["kind"], "content": r["content"],
+            "executors": split_execs(r["executors"]), "main_exec": r["main_exec"], "answer": r["answer"]}
+
+
+def task_list(c, section: str, who: str, person: str, typ: str, status: str, limit: int) -> dict:
+    if section not in SECTIONS:
+        raise EdoError("Неизвестный раздел")
+    types = {r["code"]: r["name"] for r in c.execute("SELECT code, name FROM edo_types")}
+    staff = Staff(c)
+    out = []
+    for r in c.execute("SELECT * FROM edo_tasks WHERE section=? ORDER BY (due='') , due, id", (section,)):
+        r = dict(r)
+        if status and r["status"] != status:
+            continue
+        if typ and _bucket(r, types) != typ:
+            continue
+        if person:
+            keys = []
+            for name in owners(r, "all" if who == "all" else "main"):
+                pid = staff.find(name)
+                keys.append(f"p{pid}" if pid else "x:" + name)
+            if person not in (keys or ["x:"]):
+                continue
+        out.append(task_out(r))
+    return {"total": len(out), "items": out[:limit]}
+
+
+# ---------------------------------------------------------------- the staff list from a file
+
+def read_staff(data: bytes) -> list[dict]:
+    """The list of the staff: a line with only a name of a division is a heading, a line with a number and a full name is a person."""
+    import openpyxl
+
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception:
+        raise EdoError("Файл не открывается: нужен Excel (.xlsx)")
+    grp, people = "", []
+    for row in wb.worksheets[0].iter_rows(values_only=True):
+        a = _cell(row[0]) if len(row) > 0 else ""
+        b = _cell(row[1]) if len(row) > 1 else ""
+        if not a and not b:
+            continue
+        if a.casefold() in ("№", "no", "n") or b.casefold() in ("ф.и.ш", "фио", "f.i.sh"):
+            continue
+        if a and not b:
+            if re.fullmatch(r"\d+", a):
+                continue
+            if len(a) > 25 and "ходимлар рўйхати" in a:
+                continue
+            grp = a
+            continue
+        if b and name_key(b):
+            people.append({"name": re.sub(r"\s+", " ", b), "grp": grp})
+    return people
+
+
+# ---------------------------------------------------------------- routes
+
+def _user(request: Request) -> dict:
+    u = request.state.user
+    if u["role"] not in auth.STAFF:
+        raise EdoError("Раздел EDO доступен администратору и специалисту", 403)
+    return u
+
+
+def _admin(request: Request) -> dict:
+    u = request.state.user
+    if u["role"] != "admin":
+        raise EdoError("Раздел доступен только администратору", 403)
+    return u
+
+
+async def edo_error_handler(_r, exc: EdoError):
+    return JSONResponse({"error": exc.message}, exc.status)
+
+
+@router.get("/state")
+def api_state(request: Request):
+    _user(request)
+    c = connect()
+    try:
+        slots = []
+        for s in SECTIONS:
+            for lst in LISTS:
+                r = c.execute("SELECT MAX(loaded_at) m, COUNT(*) n FROM edo_tasks WHERE section=? AND list=?", (s, lst)).fetchone()
+                slots.append({"section": s, "list": lst, "rows": r["n"], "loaded_at": r["m"] or ""})
+        hist = [dict(r) for r in c.execute("SELECT i.*, u.name AS who FROM edo_imports i LEFT JOIN users u ON u.id=i.user_id ORDER BY i.id DESC LIMIT 20")]
+        return {"sections": SECTIONS, "lists": LISTS, "slots": slots, "history": hist, "people": c.execute("SELECT COUNT(*) n FROM edo_people").fetchone()["n"],
+                "types": [dict(r) for r in c.execute("SELECT code, name FROM edo_types ORDER BY sort, code")]}
+    finally:
+        c.close()
+
+
+@router.get("/dashboard")
+def api_dashboard(request: Request, section: str = "inbox", who: str = "main"):
+    _user(request)
+    c = connect()
+    try:
+        return matrix(c, section, who)
+    finally:
+        c.close()
+
+
+@router.get("/tasks")
+def api_tasks(request: Request, section: str = "inbox", who: str = "main", person: str = "", type: str = "", status: str = "", limit: int = 300):
+    _user(request)
+    if status and status not in ("overdue", "progress", "nodue"):
+        raise EdoError("status: overdue, progress или nodue")
+    c = connect()
+    try:
+        return task_list(c, section, who, person, type, status, max(1, min(limit, 1000)))
+    finally:
+        c.close()
+
+
+@router.post("/import")
+async def api_import(request: Request, file: UploadFile = File(...), section: str = Form(...), list: str = Form(...), dry: int = Form(1)):
+    _admin(request)
+    data = await file.read()
+    if len(data) > MAX_UPLOAD:
+        raise EdoError("Файл больше 20 МБ", 413)
+    rows = read_rows(data, section)
+    if not rows:
+        raise EdoError("В файле нет ни одной строки задач")
+    with tx() as c:
+        return import_rows(c, section, list, rows, file.filename or "", bool(dry))
+
+
+@router.get("/types")
+def api_types(request: Request):
+    _user(request)
+    c = connect()
+    try:
+        return {"items": [dict(r) for r in c.execute("SELECT code, name FROM edo_types ORDER BY sort, code")]}
+    finally:
+        c.close()
+
+
+@router.put("/types")
+async def api_types_put(request: Request):
+    _admin(request)
+    body = await request.json()
+    items, seen = [], set()
+    for it in body.get("items") or []:
+        code = re.sub(r"^-+", "", str((it or {}).get("code") or "").strip()).upper()
+        name = str((it or {}).get("name") or "").strip()
+        if not code or not name:
+            continue
+        if not re.fullmatch(r"[A-Z0-9/]{1,12}", code):
+            raise EdoError(f"Код «{code[:20]}»: допустимы буквы, цифры и «/» (например 05, XDFU)")
+        if code in seen:
+            raise EdoError(f"Код «{code}» указан дважды")
+        seen.add(code)
+        items.append((code, name[:120]))
+    if not items:
+        raise EdoError("Список расшифровок не может быть пустым")
+    with tx() as c:
+        c.execute("DELETE FROM edo_types")
+        c.executemany("INSERT INTO edo_types(code, name, sort) VALUES (?,?,?)", [(code, name, i) for i, (code, name) in enumerate(items)])
+        audit(c, "edo.types", "edo", None, {"count": len(items)})
+    return {"count": len(items)}
+
+
+@router.get("/people")
+def api_people(request: Request):
+    _user(request)
+    c = connect()
+    try:
+        return {"items": [dict(r) for r in c.execute("SELECT id, name, grp FROM edo_people ORDER BY sort, id")]}
+    finally:
+        c.close()
+
+
+@router.put("/people")
+async def api_people_put(request: Request):
+    """The whole list of the staff in one piece (from the page of the settings)."""
+    _admin(request)
+    body = await request.json()
+    people = []
+    for it in body.get("items") or []:
+        name = re.sub(r"\s+", " ", str((it or {}).get("name") or "")).strip()
+        if not name:
+            continue
+        if not name_key(name):
+            raise EdoError(f"«{name[:60]}»: не похоже на имя. Нужно «ФАМИЛИЯ ИМЯ ОТЧЕСТВО» или «М.М.Каримов» (инициалы и фамилия как на сайте)")
+        people.append({"name": name[:120], "grp": str((it or {}).get("grp") or "").strip()[:200]})
+    with tx() as c:
+        c.execute("DELETE FROM edo_people")
+        c.executemany("INSERT INTO edo_people(name, grp, sort) VALUES (?,?,?)", [(p["name"], p["grp"], i) for i, p in enumerate(people)])
+        audit(c, "edo.people", "edo", None, {"count": len(people)})
+    return {"count": len(people)}
+
+
+@router.post("/people/import")
+async def api_people_import(request: Request, file: UploadFile = File(...), dry: int = Form(1)):
+    _admin(request)
+    people = read_staff(await file.read())
+    if not people:
+        raise EdoError("В файле не нашлось ни одного сотрудника: нужны колонки «№» и «Ф.И.Ш», над сотрудниками название отдела")
+    groups: list[str] = []
+    for p in people:
+        if p["grp"] not in groups:
+            groups.append(p["grp"])
+    if not dry:
+        with tx() as c:
+            c.execute("DELETE FROM edo_people")
+            c.executemany("INSERT INTO edo_people(name, grp, sort) VALUES (?,?,?)", [(p["name"], p["grp"], i) for i, p in enumerate(people)])
+            audit(c, "edo.people", "edo", None, {"count": len(people), "file": (file.filename or "")[:100]})
+    return {"count": len(people), "groups": groups, "dry": bool(dry)}
+
+
+@router.delete("/data")
+def api_clear(request: Request, section: str = ""):
+    _admin(request)
+    if section and section not in SECTIONS:
+        raise EdoError("Неизвестный раздел")
+    with tx() as c:
+        n = c.execute("DELETE FROM edo_tasks WHERE section=?", (section,)).rowcount if section else c.execute("DELETE FROM edo_tasks").rowcount
+        audit(c, "edo.clear", "edo", None, {"section": section or "all", "rows": n})
+    return {"removed": n}

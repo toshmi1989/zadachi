@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import auth, backup, closing, importer, ijro, reminders, report, site_import, stats, tasks, telegram
+from . import auth, backup, closing, edo, importer, ijro, reminders, report, site_import, stats, tasks, telegram
 from .db import STATUSES, audit, connect, init_db, now, setting, today, tx
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -24,6 +24,7 @@ MAX_UPLOAD = 40 * 1024 * 1024      # the one common list of the site (all status
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
+    edo.init()                       # the tables of the EDO dashboard (separate from the tasks)
     if os.environ.get("ZADACHI_NO_BACKUP") != "1":
         backup.start()
     telegram.start()
@@ -32,6 +33,8 @@ async def lifespan(_app):
 
 app = FastAPI(title="Zadachi", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.include_router(edo.router)
+app.add_exception_handler(edo.EdoError, edo.edo_error_handler)
 
 OPEN_PATHS = ("/healthz", "/login", "/api/login-users", "/ijro-sync.user.js")
 BEARER_PATHS = ("/api/sync/job", "/api/sync/claim", "/api/sync/ingest", "/api/sync/export", "/api/sync/export-plan", "/api/sync/finish")   # opened with a key of the platform (collector in a browser), not with a cookie
