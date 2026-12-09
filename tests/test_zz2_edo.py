@@ -63,8 +63,8 @@ def load(admin, section, lst, rows, dry=0):
     return r
 
 
-def matrix(admin, section, who="main"):
-    return admin.get("/api/edo/dashboard", params={"section": section, "who": who}).json()
+def matrix(admin, section):
+    return admin.get("/api/edo/dashboard", params={"section": section}).json()
 
 
 def row_of(m, name_part):
@@ -105,7 +105,7 @@ def test_a_file_of_another_list_is_refused(admin):
 
 def test_the_matrix_counts_the_tasks_of_each_employee_by_the_type_of_the_document(admin):
     rows = sent(("A1", "14058-05\n2026-12-04", OD, "F.F.Bobayev", "F.F.Bobayev"), ("A2", "14059-05\n2026-12-04", PR, "F.F.Bobayev", "F.F.Bobayev"), ("A3", "3007--XDFU\n2026-12-02", PR, "Sh.B.Xalilov", "Sh.B.Xalilov"),
-                ("A4", "238-77\n2026-12-02", ND, "Sh.B.Xalilov", ""), ("A5", "01/11745\n2026-12-07", PR, "R.R.Nasirova", "R.R.Nasirova"), ("A6", "8\n2026-12-07", PR, "M.M.Karimov", "M.M.Karimov"))
+                ("A4", "238-77\n2026-12-02", ND, "Sh.B.Xalilov", "Sh.B.Xalilov"), ("A5", "01/11745\n2026-12-07", PR, "R.R.Nasirova", "R.R.Nasirova"), ("A6", "8\n2026-12-07", PR, "M.M.Karimov", "M.M.Karimov"))
     prev = load(admin, "sent", "progress", rows, dry=1).json()
     assert prev["dry"] and prev["rows"] == 6 and prev["created"] == 6 and prev["unknown_codes"] == [["77", 1]] and admin.get("/api/edo/dashboard?section=sent").json()["totals"]["t"] == 0
     assert load(admin, "sent", "progress", rows).status_code == 200
@@ -116,18 +116,19 @@ def test_the_matrix_counts_the_tasks_of_each_employee_by_the_type_of_the_documen
     assert row_of(m, "xalilov")["cells"]["XDFU"]["t"] == 1 and row_of(m, "xalilov")["cells"]["~"]["t"] == 1        # 77 is a code the dictionary does not know
     assert row_of(m, "nasirova")["cells"]["/"]["t"] == 1
     assert [t["code"] for t in m["types"]] == ["XDFU", "05", "/", "~"] and m["unknown_codes"] == [["77", 1]]
-    outside = [g for g in m["groups"] if g.get("outside")][0]["rows"]
-    assert [r["name"] for r in outside] == ["M.M.Karimov"]                                                       # not in the staff list: shown apart, not lost
+    assert [g["name"] for g in m["groups"]] == ["Отдел А", "Отдел Б"] and m["rest"]["sum"]["t"] == 1 and m["rest"]["people"] == 1       # only our structure has rows; the others are one line, not lost
+    assert sum(r["sum"]["t"] for g in m["groups"] for r in g["rows"]) + m["rest"]["sum"]["t"] == m["totals"]["t"]
 
 
-def test_a_task_without_a_main_executor_is_counted_for_every_executor_or_only_the_main_one_is_counted(admin):
-    m = matrix(admin, "sent", "main")
+def test_a_task_belongs_to_its_main_executor_only(admin):
+    m = matrix(admin, "sent")
     assert row_of(m, "xalilov")["sum"]["t"] == 2
-    load(admin, "inbox", "progress", inbox(("100-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova\nM.M.Karimov", "M.M.Karimov"), ("101-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova", "")))
-    main, every = matrix(admin, "inbox", "main"), matrix(admin, "inbox", "all")
-    assert row_of(main, "bobayev")["sum"]["t"] == 1 and row_of(main, "nasirova")["sum"]["t"] == 1          # the second task has no main executor: both people have it
-    assert row_of(every, "bobayev")["sum"]["t"] == 2 and row_of(every, "nasirova")["sum"]["t"] == 2
-    assert main["totals"]["t"] == every["totals"]["t"] == 2                                                   # «all tasks» never counts a task twice
+    load(admin, "inbox", "progress", inbox(("100-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova\nM.M.Karimov", "M.M.Karimov"), ("101-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova", ""),
+                                           ("102-05\n2026-12-01", PR, "F.F.Bobayev\nR.R.Nasirova", "R.R.Nasirova")))
+    m = matrix(admin, "inbox")
+    assert row_of(m, "nasirova")["sum"]["t"] == 1 and row_of(m, "bobayev")["sum"]["t"] == 0           # the co-executors do not get the task: the column «Асосий ижрочи» decides
+    assert m["rest"]["sum"]["t"] == 2 and m["rest"]["people"] == 1                                    # Karimov is not in our structure; the task without a main executor is in the same line
+    assert [t["number"] for t in admin.get("/api/edo/tasks", params={"section": "inbox", "person": "x"}).json()["items"]] == ["100-05", "101-05"]
 
 
 def test_a_load_is_the_whole_list_the_missing_rows_go_away(admin):
@@ -204,5 +205,5 @@ def test_the_staff_can_be_edited_by_hand_with_the_names_as_the_site_writes_them(
     assert admin.put("/api/edo/people", json={"items": [{"name": "M.M.Karimov", "grp": "Руководство"}, {"name": "BOBAYEV FARXOD FOZILOVICH", "grp": "Отдел А"}]}).json()["count"] == 2
     load(admin, "inbox", "overdue", inbox(("1-05\n2026-12-01", OD, "M.M.Karimov", "M.M.Karimov")))
     m = matrix(admin, "inbox")
-    assert row_of(m, "karimov")["sum"]["t"] == 1 and not [g for g in m["groups"] if g.get("outside")]
+    assert row_of(m, "karimov")["sum"]["t"] == 1 and m["rest"] is None
     admin.delete("/api/edo/data")

@@ -12,7 +12,7 @@ Three sections (the lists of the site), two files each (the status of the list):
 A load is a snapshot of ONE list of ONE section: the rows of that list that are not in the new file are taken off, the others are added or refreshed
 (the same document can have a row in both lists: a task with two terms, one passed and one not).
 The type of a task is the code after the number of the document («14058-05» is 05, «3007--XDFU» is XDFU, «01/11826» is an appeal); the meaning of the codes is a
-dictionary that the administrator edits. The employee is found by the name of the executor («M.M.Karimov» is KARIMOV M... M...) in the list of the staff.
+dictionary that the administrator edits. The employee is the main executor (the column «Асосий ижрочи»), found in the list of the staff by the surname and the initials; everybody else is one line «Остальные».
 """
 import hashlib
 import io
@@ -269,9 +269,8 @@ def import_rows(c, section: str, lst: str, rows: list[dict], filename: str, dry:
         status_counts[status] += 1
         if r["code"] and r["code"] not in types:
             unknown[r["code"]] = unknown.get(r["code"], 0) + 1
-        for who in ([r["main_exec"]] if r["main_exec"] else split_execs(r["executors"])):
-            if staff.find(who) is None:
-                outside[who] = outside.get(who, 0) + 1
+        if staff.find(r["main_exec"]) is None:
+            outside[r["main_exec"] or "—"] = outside.get(r["main_exec"] or "—", 0) + 1
         new_keys.add(r["key"])
         old = existing.get(r["key"])
         if not old:
@@ -308,14 +307,10 @@ def import_rows(c, section: str, lst: str, rows: list[dict], filename: str, dry:
 
 # ---------------------------------------------------------------- the matrix
 
-def owners(row: dict, who: str) -> list[str]:
-    """Whose task it is: the main executor (when the task has none, all its executors), or all the executors."""
-    execs = split_execs(row["executors"])
-    if who == "all":
-        return execs or ([row["main_exec"]] if row["main_exec"] else [])
-    if row["main_exec"]:
-        return [row["main_exec"]]
-    return execs
+def owner_key(row: dict, staff: "Staff") -> str:
+    """Whose task it is: the main executor (the column «Асосий ижрочи»). «p<id>» is a person of our structure, «x» is everybody else (another structure, no main executor)."""
+    pid = staff.find(row["main_exec"]) if row["main_exec"] else None
+    return f"p{pid}" if pid else "x"
 
 
 def _bucket(row: dict, types: dict) -> str:
@@ -331,15 +326,14 @@ def _new() -> dict:
     return {"t": 0, "o": 0, "p": 0, "n": 0}
 
 
-def matrix(c, section: str, who: str) -> dict:
+def matrix(c, section: str) -> dict:
     if section not in SECTIONS:
         raise EdoError("Неизвестный раздел")
-    who = "all" if who == "all" else "main"
     types = {r["code"]: r["name"] for r in c.execute("SELECT code, name FROM edo_types ORDER BY sort, code")}
     staff = Staff(c)
     rows = [dict(r) for r in c.execute("SELECT * FROM edo_tasks WHERE section=?", (section,))]
     person: dict[str, dict] = {}                           # key -> {cells, sum}
-    outside_names: dict[str, str] = {}
+    elsewhere: set[str] = set()
     totals, by_type, unknown = _new(), {}, {}
     for r in rows:
         b = _bucket(r, types)
@@ -347,18 +341,12 @@ def matrix(c, section: str, who: str) -> dict:
         _tally(by_type.setdefault(b, _new()), r["status"])
         if r["code"] and b == OTHER:
             unknown[r["code"]] = unknown.get(r["code"], 0) + 1
-        mine = []
-        for name in owners(r, who):
-            pid = staff.find(name)
-            key = f"p{pid}" if pid else "x:" + name
-            if not pid:
-                outside_names[key] = name
-            if key not in mine:
-                mine.append(key)
-        for key in (mine or ["x:"]):
-            p = person.setdefault(key, {"cells": {}, "sum": _new()})
-            _tally(p["cells"].setdefault(b, _new()), r["status"])
-            _tally(p["sum"], r["status"])
+        key = owner_key(r, staff)
+        if key == "x" and r["main_exec"]:
+            elsewhere.add(r["main_exec"])
+        p = person.setdefault(key, {"cells": {}, "sum": _new()})
+        _tally(p["cells"].setdefault(b, _new()), r["status"])
+        _tally(p["sum"], r["status"])
     used = [code for code in types if code in by_type] + ([OTHER] if OTHER in by_type else [])
     groups, order = [], []
     for p in staff.people:
@@ -368,14 +356,11 @@ def matrix(c, section: str, who: str) -> dict:
         g = groups[order.index(p["grp"])]
         d = person.get(f"p{p['id']}", {"cells": {}, "sum": _new()})
         g["rows"].append({"key": f"p{p['id']}", "name": p["name"], "cells": d["cells"], "sum": d["sum"]})
-    out_rows = [{"key": k, "name": outside_names.get(k, "Без исполнителя"), "cells": v["cells"], "sum": v["sum"]} for k, v in person.items() if not k.startswith("p")]
-    out_rows.sort(key=lambda r: -r["sum"]["t"])
-    if out_rows:
-        groups.append({"name": "", "outside": True, "rows": out_rows})
+    rest = person.get("x")                                  # everybody who is not in our structure: one line, not a long list of names
     last = {lst: (c.execute("SELECT MAX(loaded_at) m, COUNT(*) n FROM edo_tasks WHERE section=? AND list=?", (section, lst)).fetchone()) for lst in LISTS}
-    return {"section": section, "who": who, "totals": totals, "types": [{"code": k, "name": types.get(k, "Прочие")} for k in used], "by_type": by_type,
-            "groups": groups, "unknown_codes": sorted(unknown.items(), key=lambda x: -x[1])[:12],
-            "loaded": {lst: {"at": r["m"] or "", "rows": r["n"]} for lst, r in last.items()}}
+    return {"section": section, "totals": totals, "types": [{"code": k, "name": types.get(k, "Прочие")} for k in used], "by_type": by_type, "groups": groups,
+            "rest": {"key": "x", "cells": rest["cells"], "sum": rest["sum"], "people": len(elsewhere)} if rest else None,
+            "unknown_codes": sorted(unknown.items(), key=lambda x: -x[1])[:12], "loaded": {lst: {"at": r["m"] or "", "rows": r["n"]} for lst, r in last.items()}}
 
 
 def task_out(r) -> dict:
@@ -384,7 +369,7 @@ def task_out(r) -> dict:
             "executors": split_execs(r["executors"]), "main_exec": r["main_exec"], "answer": r["answer"]}
 
 
-def task_list(c, section: str, who: str, person: str, typ: str, status: str, limit: int) -> dict:
+def task_list(c, section: str, person: str, typ: str, status: str, limit: int) -> dict:
     if section not in SECTIONS:
         raise EdoError("Неизвестный раздел")
     types = {r["code"]: r["name"] for r in c.execute("SELECT code, name FROM edo_types")}
@@ -396,13 +381,8 @@ def task_list(c, section: str, who: str, person: str, typ: str, status: str, lim
             continue
         if typ and _bucket(r, types) != typ:
             continue
-        if person:
-            keys = []
-            for name in owners(r, "all" if who == "all" else "main"):
-                pid = staff.find(name)
-                keys.append(f"p{pid}" if pid else "x:" + name)
-            if person not in (keys or ["x:"]):
-                continue
+        if person and owner_key(r, staff) != person:
+            continue
         out.append(task_out(r))
     return {"total": len(out), "items": out[:limit]}
 
@@ -475,23 +455,23 @@ def api_state(request: Request):
 
 
 @router.get("/dashboard")
-def api_dashboard(request: Request, section: str = "inbox", who: str = "main"):
+def api_dashboard(request: Request, section: str = "inbox"):
     _user(request)
     c = connect()
     try:
-        return matrix(c, section, who)
+        return matrix(c, section)
     finally:
         c.close()
 
 
 @router.get("/tasks")
-def api_tasks(request: Request, section: str = "inbox", who: str = "main", person: str = "", type: str = "", status: str = "", limit: int = 300):
+def api_tasks(request: Request, section: str = "inbox", person: str = "", type: str = "", status: str = "", limit: int = 300):
     _user(request)
     if status and status not in ("overdue", "progress", "nodue"):
         raise EdoError("status: overdue, progress или nodue")
     c = connect()
     try:
-        return task_list(c, section, who, person, type, status, max(1, min(limit, 1000)))
+        return task_list(c, section, person, type, status, max(1, min(limit, 1000)))
     finally:
         c.close()
 

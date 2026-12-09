@@ -18,7 +18,8 @@ const login = async (p, user, pw) => { await p.goto(BASE + "/login"); await p.cl
   ok((await p.locator("#e-table thead th").count()) >= 4 && /Все задачи раздела/.test(await p.textContent("#e-table tbody tr.total")), "a column for every type of the document and the row of all tasks");
   const fit = await p.evaluate(() => { const w = document.querySelector(".tablewrap"); return [w.scrollWidth, w.clientWidth, document.documentElement.scrollWidth, innerWidth]; });
   ok(fit[0] <= fit[1] + 1 && fit[2] <= fit[3], `the table fits the page without sideways scroll (${fit})`);
-  ok((await p.locator("#e-table tr.grp").count()) >= 2 && /не из списка сотрудников/.test(await p.textContent("#e-table")), "departments as groups; the executors that are not in the staff list are shown apart");
+  const names = await p.$$eval("#e-table tbody tr.r:not(.total):not(.grp):not(.rest) .pname-t", e => e.map(x => x.textContent.trim()));
+  ok((await p.locator("#e-table tr.grp").count()) >= 2 && names.length < 30 && !names.some(n => /^[A-Z]\.[A-Z]/.test(n)) && (await p.locator("#e-table tr.rest").count()) === 1, `only our structure has rows (${names.length} employees), the other executors are one line`);
   /* a number opens exactly its list */
   const chip = p.locator("#e-table tbody tr.r:not(.total):not(.grp) button.n.no").first(); const n = +(await chip.textContent());
   await chip.click(); await p.waitForSelector(".edo-modal tbody tr");
@@ -32,8 +33,6 @@ const login = async (p, user, pw) => { await p.goto(BASE + "/login"); await p.cl
   await p.fill("#e-q", "xalilov"); await p.waitForTimeout(200);
   ok((await p.locator("#e-table tbody tr.r:not(.total):not(.grp)").count()) === 1, "the search finds one employee");
   await p.fill("#e-q", "");
-  await p.click('#e-who button[data-v="all"]'); await p.waitForTimeout(500);
-  ok(/каждого из исполнителей/.test(await p.textContent("#e-help")) && (await num("#e-kpi .dk:nth-child(1) .v")) === total, "all the executors: the total of tasks stays the same");
   await p.click('#e-sec button[data-v="appeal"]'); await p.waitForTimeout(600);
   ok(/Мурожаат/.test(await p.textContent("#e-sec .seg button.on")) && (await p.locator("#e-table thead th").count()) >= 3, "the other section is drawn");
   await p.screenshot({ path: OUT + "/80-edo.png", fullPage: true });
@@ -48,7 +47,7 @@ const login = async (p, user, pw) => { await p.goto(BASE + "/login"); await p.cl
   /* Uzbek: the texts of the page are translated, the data is not */
   const uz = await mk("uz"); await login(uz, "admin", "secret123"); await uz.goto(BASE + "/#/edo?section=sent"); await uz.waitForSelector("#e-table tbody tr"); await uz.waitForTimeout(500);
   const t = await uz.textContent("#view");
-  ok(/ҳар бир ходимда/.test(t) && /Топшириқсиз ходимларни/.test(t) && !/Показывать сотрудников/.test(t) && !/Чьи задачи/.test(t), "Uzbek: the page is translated");
+  ok(/ҳар бир ходимда/.test(t) && /Топшириқсиз ходимларни/.test(t) && !/Показывать сотрудников/.test(t) && /Бизнинг тузилма эмас/.test(t), "Uzbek: the page is translated");
   ok(/Xizmatda foydalanish uchun/.test(t) && /Муддатсиз|Муддати ўтган/.test(t), "Uzbek: the names of the types stay as in the dictionary");
   await uz.goto(BASE + "/#/edo?tab=import"); await uz.waitForSelector(".edo-slot"); await uz.waitForTimeout(300);
   ok(/Excel файлини танлаш/.test(await uz.textContent("#view")) && !/Выбрать файл/.test(await uz.textContent("#view")), "Uzbek: the import page is translated");

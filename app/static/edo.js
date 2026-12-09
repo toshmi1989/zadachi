@@ -36,11 +36,11 @@ routes.edo.title = "EDO";
 async function edoDash(box, params) {
   const admin = isAdmin();
   const saved = (() => { try { return JSON.parse(localStorage.getItem("edo.view") || "{}"); } catch (e) { return {}; } })();
-  const st = { section: EDO_SECTIONS.some(s => s[0] === (params.section || saved.section)) ? (params.section || saved.section) : "inbox", who: (params.who || saved.who) === "all" ? "all" : "main",
+  const st = { section: EDO_SECTIONS.some(s => s[0] === (params.section || saved.section)) ? (params.section || saved.section) : "inbox",
     status: ["overdue", "progress", "nodue"].includes(saved.status) ? saved.status : "", q: "", empty: !!saved.empty };
-  const keep = () => { try { localStorage.setItem("edo.view", JSON.stringify({ section: st.section, who: st.who, status: st.status, empty: st.empty })); } catch (e) { /* not kept */ } };
+  const keep = () => { try { localStorage.setItem("edo.view", JSON.stringify({ section: st.section, status: st.status, empty: st.empty })); } catch (e) { /* not kept */ } };
   let M = null;
-  box.innerHTML = `<div class="dtools edo-tools"><div id="e-sec"></div><div class="ctl"><span>Чьи задачи:</span><div id="e-who"></div></div></div>
+  box.innerHTML = `<div class="dtools edo-tools"><div id="e-sec"></div></div>
     <section class="dkpis edo-kpis" id="e-kpi"></section>
     <div class="dtools"><input type="search" id="e-q" placeholder="Найти сотрудника…" aria-label="Найти сотрудника"><div class="ctl"><span>Статус:</span><div id="e-st"></div></div>
       <label class="switchrow" style="margin:0"><input type="checkbox" id="e-empty"><span>Показывать сотрудников без задач</span></label></div>
@@ -48,7 +48,6 @@ async function edoDash(box, params) {
     <div class="tablewrap"><table class="dbt um edo-table" id="e-table"></table></div>
     <div id="e-note"></div>`;
   $("#e-sec", box).appendChild(seg(EDO_SECTIONS.map(s => [s[0], s[1]]), st.section, v => { st.section = v; keep(); load(); }));
-  $("#e-who", box).appendChild(seg([["main", "основной исполнитель"], ["all", "все исполнители"]], st.who, v => { st.who = v; keep(); load(); }));
   $("#e-st", box).appendChild(seg([["", "Все"], ["overdue", "Просрочено"], ["progress", "В работе"], ["nodue", "Без срока"]], st.status, v => { st.status = v; keep(); draw(); }));
   $("#e-empty", box).checked = st.empty;
   $("#e-empty", box).onchange = e => { st.empty = e.target.checked; keep(); draw(); };
@@ -69,7 +68,7 @@ async function edoDash(box, params) {
     const k = (cls, label, n, sub, status) => `<button type="button" class="dk ${cls}" data-go="${status}"><span class="go">открыть список →</span><span class="l">${label}</span><b class="v">${n}</b><small>${sub}</small></button>`;
     $("#e-kpi", box).innerHTML = k("", "Всего задач", T.t, esc(sec[2]), "") + k("no", "Просрочено", T.o, T.t ? Math.round(100 * T.o / T.t) + "% от всех" : "—", "overdue")
       + k("pg", "В работе", T.p, T.t ? Math.round(100 * T.p / T.t) + "% от всех" : "—", "progress") + k("nd", "Без срока", T.n, "муддати белгиланмаган", "nodue");
-    $$("#e-kpi .dk", box).forEach(b => b.onclick = () => openList({ status: b.dataset.go }, "Все исполнители"));
+    $$("#e-kpi .dk", box).forEach(b => b.onclick = () => openList({ status: b.dataset.go }, "Все сотрудники"));
   }
   function draw() {
     const T = M.totals;
@@ -78,8 +77,7 @@ async function edoDash(box, params) {
       $("#e-note", box).innerHTML = `<div class="card empty" style="margin-top:14px"><div class="big">📋</div><h2 style="justify-content:center">В этом разделе задач пока нет</h2><p>${admin ? "Для загрузки файлов Excel откройте вкладку <a href=\"#/edo?tab=import\">Импорт</a>, там шесть полей по спискам." : "Данные загружает администратор."}</p></div>`;
       return;
     }
-    $("#e-help", box).innerHTML = (st.who === "main" ? "Задача считается у <b>основного исполнителя</b>; если основного нет — у каждого из исполнителей." : "Задача считается у <b>каждого из исполнителей</b>: у одной задачи их может быть несколько, поэтому суммы по сотрудникам больше, чем задач в строке «Всего».")
-      + " Тип документа берётся из кода после номера (05 — Vazirlik va idoralar). Нажмите на число: откроется список именно этих задач.";
+    $("#e-help", box).innerHTML = "Задача относится к сотруднику из колонки «Асосий ижрочи» файла. Основные исполнители не из нашей структуры собраны в одну строку внизу. Тип документа берётся из кода после номера (05 — Vazirlik va idoralar). Нажмите на число: откроется список именно этих задач.";
     const cols = M.types;
     const head = `<thead><tr><th>Сотрудник</th>${cols.map(t => `<th data-tip="${esc(t.code === "~" ? "Код не расшифрован или номер без кода" : "Код " + t.code)}">${t.code === "~" ? "Прочие" : `<span data-notr>${esc(t.name)}</span>`}</th>`).join("")}<th class="sumc">Всего</th></tr></thead>`;
     const total = `<tr class="r total"><td><div class="um-n"><span class="chev off"></span><span class="pname-t"><b>Все задачи раздела</b></span><small class="rt">без повторов</small></div></td>${cols.map(t => cell(M.by_type[t.code], { t: t.code }, "Все задачи · " + t.name)).join("")}${cell(M.totals, {}, "Все задачи").replace('class="dc', 'class="dc sumc')}</tr>`;
@@ -87,27 +85,29 @@ async function edoDash(box, params) {
     M.groups.forEach(g => {
       const list = g.rows.filter(r => (st.empty || r.sum.t) && (!st.q || r.name.toLowerCase().includes(st.q) || edoName(r.name).toLowerCase().includes(st.q)));
       if (!list.length) return;
-      rows += `<tr class="r grp"><td colspan="${cols.length + 2}">${g.outside ? "Исполнители не из списка сотрудников" : g.name ? `<span data-notr>${esc(g.name)}</span>` : "Без отдела"}<small>${list.length}</small></td></tr>`;
+      rows += `<tr class="r grp"><td colspan="${cols.length + 2}">${g.name ? `<span data-notr>${esc(g.name)}</span>` : "Без отдела"}<small>${list.length}</small></td></tr>`;
       list.forEach(r => {
         shown++;
         rows += `<tr class="r"><td><div class="um-n"><span class="chev off"></span><span class="pname-t" data-notr title="${esc(r.name)}">${esc(edoName(r.name))}</span></div></td>${cols.map(t => cell(r.cells[t.code], { p: r.key, t: t.code }, edoName(r.name) + " · " + t.name)).join("")}${cell(r.sum, { p: r.key }, edoName(r.name)).replace('class="dc', 'class="dc sumc')}</tr>`;
       });
     });
+    const R = M.rest;                                                                 // everybody who is not in our structure (or has no main executor): one line
+    if (R && R.sum.t && !st.q) rows += `<tr class="r grp"><td colspan="${cols.length + 2}">Не наша структура</td></tr><tr class="r rest"><td><div class="um-n"><span class="chev off"></span><span class="pname-t">Остальные исполнители</span><small class="rt">${R.people ? "исполнителей: " + R.people : "без основного исполнителя"}</small></div></td>${cols.map(t => cell(R.cells[t.code], { p: "x", t: t.code }, "Остальные исполнители · " + t.name)).join("")}${cell(R.sum, { p: "x" }, "Остальные исполнители").replace('class="dc', 'class="dc sumc')}</tr>`;
     $("#e-table", box).innerHTML = head + `<tbody>${total}${rows}</tbody>`;
     const unk = M.unknown_codes;
     const loaded = EDO_LISTS.map(l => `${l[1]}: ${M.loaded[l[0]].rows ? `<b>${M.loaded[l[0]].rows}</b>, загружено ${edoStamp(M.loaded[l[0]].at)}` : "<b>не загружено</b>"}`).join(" · ");
     $("#e-note", box).innerHTML = `<p class="hint dnote">${loaded}</p>` + (unk.length ? `<p class="hint dnote">Коды без расшифровки (идут в колонку «Прочие»): ${unk.map(u => `<b>${esc(u[0])}</b> — ${u[1]}`).join(", ")}${admin ? `. Добавить расшифровку можно во вкладке <a href="#/edo?tab=settings">Настройки</a>: тогда код станет отдельной колонкой.` : "."}</p>` : "")
-      + (!shown ? `<p class="hint dnote">Нет сотрудников по этому фильтру.</p>` : "");
+      + (!shown ? `<p class="hint dnote">${st.q ? "Нет сотрудников по этому фильтру." : "У сотрудников нашей структуры в этом разделе задач нет. Включите «Показывать сотрудников без задач», чтобы увидеть весь список."}</p>` : "");
   }
   async function openList(a, who) {
     $("#tip").classList.remove("on");
-    const q = { section: st.section, who: st.who, person: a.p || "", type: a.t || "", status: a.st || "" };
+    const q = { section: st.section, person: a.p || "", type: a.t || "", status: a.st || "" };
     let r; try { r = await api("/api/edo/tasks?" + qs(q)); } catch (e) { toast(e.message, "error"); return; }
     const typeName = a.t ? (a.t === "~" ? "Прочие" : (M.types.find(t => t.code === a.t) || {}).name || a.t) : "Все типы";
-    const title = `${who || "Все исполнители"} · ${typeName}${a.st ? " · " + EDO_ST[a.st][0] : ""}`;
+    const title = `${who || "Все сотрудники"} · ${typeName}${a.st ? " · " + EDO_ST[a.st][0] : ""}`;
     const rowsHtml = r.items.map(t => `<tr><td class="nw" data-notr><b>${esc(t.number || "—")}</b>${t.doc_date ? `<br><span class="hint">${edoDate(t.doc_date)}</span>` : ""}</td><td data-notr>${esc(t.sender || t.applicant || "—")}</td><td class="wide" data-notr>${esc(t.summary || "—")}${t.content ? `<br><span class="hint">${esc(t.content.slice(0, 160))}</span>` : ""}</td>
       <td class="nw">${t.due ? edoDate(t.due) : "—"}</td><td><span class="chip edo-s ${EDO_ST[t.status][1]}">${EDO_ST[t.status][0]}</span></td><td data-notr>${t.executors.map(e => `<div${e === t.main_exec ? " class=\"b\"" : ""}>${esc(e)}</div>`).join("") || "—"}</td></tr>`).join("");
-    const m = layer("modal wide edo-modal", `<h2>${esc(title)}</h2><p class="hint" style="margin:-6px 0 10px">Задач: <b>${r.total}</b>${r.total > r.items.length ? `, показаны первые ${r.items.length}` : ""}. Основной исполнитель выделен.</p>
+    const m = layer("modal wide edo-modal", `<h2>${esc(title)}</h2><p class="hint" style="margin:-6px 0 10px">Задач: <b>${r.total}</b>${r.total > r.items.length ? `, показаны первые ${r.items.length}` : ""}. Основной исполнитель (колонка «Асосий ижрочи») выделен.</p>
       <div class="scroll-x"><table class="plain"><thead><tr><th>Номер</th><th>Отправитель</th><th>Содержание</th><th>Срок</th><th>Статус</th><th>Исполнители</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="6">Нет задач</td></tr>'}</tbody></table></div>
       <div class="acts"><button class="btn pri" data-x>Закрыть</button></div>`);
     $("[data-x]", m).onclick = () => m.close();
@@ -119,7 +119,7 @@ async function edoDash(box, params) {
   });
   async function load() {
     $("#e-table", box).style.opacity = .5;
-    M = await api("/api/edo/dashboard?" + qs({ section: st.section, who: st.who }));
+    M = await api("/api/edo/dashboard?" + qs({ section: st.section }));
     $("#e-table", box).style.opacity = 1;
     kpis(); draw();
   }
@@ -147,7 +147,7 @@ async function edoImport(box) {
         try {
           const r = await send(file, true);
           const unk = r.unknown_codes.length ? `<br>Коды без расшифровки: ${r.unknown_codes.map(u => `<b>${esc(u[0])}</b> (${u[1]})`).join(", ")}` : "";
-          const out = r.outside.length ? `<br>Исполнители не из списка сотрудников: ${r.outside.slice(0, 4).map(u => `${esc(u[0])} (${u[1]})`).join(", ")}${r.outside.length > 4 ? "…" : ""}` : "";
+          const out = r.outside.length ? `<br>Основные исполнители не из нашей структуры: ${r.outside.slice(0, 4).map(u => `${esc(u[0])} (${u[1]})`).join(", ")}${r.outside.length > 4 ? "…" : ""}` : "";
           res.innerHTML = `<div class="edo-prev"><b>${esc(file.name)}</b>: строк ${r.rows}<br>Новых: <b>${r.created}</b> · обновится: <b>${r.updated}</b> · без изменений: ${r.unchanged} · <span class="${r.removed ? "noc" : ""}">уйдёт с дашборда: <b>${r.removed}</b></span>
             <br>Просрочено ${r.statuses.overdue} · в работе ${r.statuses.progress} · без срока ${r.statuses.nodue}${unk}${out}
             <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn sm pri" data-ok>Загрузить</button><button class="btn sm" data-no>Отмена</button></div></div>`;
