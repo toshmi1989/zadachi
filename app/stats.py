@@ -129,8 +129,15 @@ def dashboard(c, by: str = "close", period: str = "", scope: str = "main", with_
     _add(total, none)
     has_none = any(none["sum"].values())
     t = total["sum"]
+    all_totals = None
+    if orgs_out and orgs_out["rows"]:                                # the card «all organizations» above the card of the first one: the sum of the first and of the others (for the administrator and the specialist)
+        a = dict(t)
+        for o in orgs_out["rows"]:
+            for k in ("done", "open", "over", "info"):
+                a[k] += o["sum"][k]
+        all_totals = {"done": a["done"], "open": a["open"], "over": a["over"], "info": a["info"], "total": a["done"] + a["open"] + a["info"]}
     return {"today": today().isoformat(), "by": by, "period": period, "scope": scope, "no_term": no_term, "periods": sorted(every_month), "months": sorted(months), "kinds": KIND_ORDER + kinds_seen,
             "stages": [{"key": k, "label": label, "hint": hint} for k, label, hint in STAGE_COLS],
             "totals": {"done": t["done"], "open": t["open"], "over": t["over"], "info": t["info"], "total": t["done"] + t["open"] + t["info"]},
             "rows": rows, "none": {"id": 0, "num": "", "name": "Без отдела", "parent_id": None, "level": 0, **none} if has_none else None,
-            "total": total, "orgs": orgs_out, "org": org_one}
+            "total": total, "orgs": orgs_out, "org": org_one, "all_totals": all_totals}

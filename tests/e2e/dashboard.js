@@ -11,8 +11,13 @@ let fails = 0; const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); 
   await p.waitForSelector(".dtab"); await p.waitForTimeout(1200);
   const num = async sel => +(await p.locator(sel).first().textContent()).replace(/\D/g, "");
   // KPI tiles
-  const total = await num(".dk:not(.ok):not(.no) .v"), done = await num(".dk.ok .v"), open = await num(".dk.no .v");
+  const total = await num("#d-kpis .dk:not(.ok):not(.no) .v"), done = await num("#d-kpis .dk.ok .v"), open = await num("#d-kpis .dk.no .v");
   ok(total >= done + open && done + open > 0, `three tiles: total ${total}, done ${done}, not done ${open}`);
+  // the card «all organizations» above the card of the first one: the sum of both, numbers only
+  const allTotal = await num("#d-allkpi .dk:not(.ok):not(.no) .v"), allDone = await num("#d-allkpi .dk.ok .v"), allOpen = await num("#d-allkpi .dk.no .v");
+  ok(allTotal >= total && allDone >= done && allOpen >= open && allTotal === allDone + allOpen + (allTotal - allDone - allOpen), `the card of all the organizations: ${allTotal} / ${allDone} / ${allOpen} (the first one: ${total} / ${done} / ${open})`);
+  ok(/Все организации/.test(await p.textContent("#d-allkpi")) && (await p.locator("#d-allkpi button").count()) === 0 && (await p.locator("#d-allkpi .dk.static").count()) === 3, "it is above the card of the first organization and is not a button");
+  ok(await p.evaluate(() => document.querySelector("#d-allkpi").compareDocumentPosition(document.querySelector("#d-kpis")) & Node.DOCUMENT_POSITION_FOLLOWING) > 0, "the card of all the organizations is placed above");
   // tabs
   ok((await p.locator(".dtab").count()) === 3 && (await p.locator(".dtab.on").count()) === 1, "three tabs, one selected");
   ok(/%/.test(await p.textContent("#d-table tbody tr.total")) && (await p.locator("#d-table tbody tr.total button.n.ok").count()) >= 1 && (await p.locator("#d-table tbody tr.total button.n.no").count()) >= 1 && (await p.locator("#d-table tbody tr.total td.dc .bar i").count()) >= 2, "a cell shows the percent, a bar and two buttons (done, not done)");
@@ -45,8 +50,8 @@ let fails = 0; const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); 
     ok(re.test(decodeURIComponent(p.url())) && (!count || (await p.textContent("#sub")).includes(n)), what + ": " + n + " → " + decodeURIComponent(p.url().split("#")[1]));
     await p.goBack(); await p.waitForSelector(".dtab"); await p.waitForTimeout(900);
   };
-  await drill(".dk.ok .v", "tile «выполнено»", /status=done/);
-  await drill(".dk.no .v", "tile «не выполнено»", /status=open/);
+  await drill("#d-kpis .dk.ok .v", "tile «выполнено»", /status=done/);
+  await drill("#d-kpis .dk.no .v", "tile «не выполнено»", /status=open/);
   await drill("#d-table tbody tr.total td:last-child button.n.ok", "done, all months", /status=done/);
   await drill("#d-table tbody tr.total td.dc:not(.z):not(.sumc) button.n.no", "not done in one month", /status=open.*date_from=\d{4}-\d{2}-01.*date_to=/);
   await drill("#d-table tbody tr.kid .pname, #d-table tbody tr.mgmt .pname", "all tasks of a department", /unit=\d+/, false);

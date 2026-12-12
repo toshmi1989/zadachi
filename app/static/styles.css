@@ -684,3 +684,7 @@ table.dbt{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;
 @media (max-width:900px){.edo-kpis{grid-template-columns:1fr 1fr}.edo-slots{grid-template-columns:1fr}}
 @media (max-width:560px){.edo-kpis{grid-template-columns:1fr}}
 .edo-table tr.total .um-n,.edo-table tr.rest .um-n{flex-wrap:wrap}.edo-table tr.total .rt,.edo-table tr.rest .rt{display:block;width:100%;margin:2px 0 0;padding:0;white-space:normal}
+/* the card «all organizations» above the card of the first one: numbers only */
+.dk-cap{margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--text-2)}
+#d-allkpi .dkpis{margin-bottom:14px}
+.dk.static{cursor:default}.dk.static:hover{background:var(--surface)}

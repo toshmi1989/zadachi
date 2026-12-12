@@ -80,13 +80,15 @@ routes.dashboard = async function (page, params) {
     page.insertAdjacentHTML("beforeend", `<div class="card empty rise" style="--i:1"><div class="big">📋</div><h2 style="justify-content:center">Задач пока нет</h2><p>Загрузите базу задач на странице «<a href="#/import">Импорт</a>».</p></div>`);
     return;
   }
-  const kpiHtml = () => {
-    const donePct = pc(T.done, T.done + T.open);
-    return `      <button type="button" class="dk" data-go=""><span class="go">открыть список →</span><span class="l">Всего задач</span><b class="v">${T.total}</b>${bar([[T.done, "ok"], [T.open, "no"], [T.info, "info"]])}<small>${T.info ? `в том числе «к сведению»: ${T.info}` : "выполняемых задач в базе"}</small></button>
-      <button type="button" class="dk ok" data-go="done"><span class="go">открыть список →</span><span class="l">Выполнено</span><b class="v">${T.done}</b>${bar([[T.done, "ok"], [T.open, "rest"]])}<small>${donePct}% от выполняемых</small></button>
-      <button type="button" class="dk no" data-go="open"><span class="go">открыть список →</span><span class="l">Не выполнено</span><b class="v">${T.open}</b>${bar([[T.open, "no"], [T.done, "rest"]])}<small>${100 - donePct}% от выполняемых</small></button>
+  /* the card of three tiles: a number of tasks, done, not done. The one of the first organization is clickable (it opens its lists); the one of all the organizations above it is only numbers */
+  const kpiHtml = (T, live = true) => {
+    const donePct = pc(T.done, T.done + T.open), tag = live ? "button" : "div", attr = live ? ' type="button"' : "", cls = live ? "dk" : "dk static", go = live ? '<span class="go">открыть список →</span>' : "";
+    return `      <${tag}${attr} class="${cls}" data-go="">${go}<span class="l">Всего задач</span><b class="v">${T.total}</b>${bar([[T.done, "ok"], [T.open, "no"], [T.info, "info"]])}<small>${T.info ? `в том числе «к сведению»: ${T.info}` : "выполняемых задач в базе"}</small></${tag}>
+      <${tag}${attr} class="${cls} ok" data-go="done">${go}<span class="l">Выполнено</span><b class="v">${T.done}</b>${bar([[T.done, "ok"], [T.open, "rest"]])}<small>${donePct}% от выполняемых</small></${tag}>
+      <${tag}${attr} class="${cls} no" data-go="open">${go}<span class="l">Не выполнено</span><b class="v">${T.open}</b>${bar([[T.open, "no"], [T.done, "rest"]])}<small>${100 - donePct}% от выполняемых</small></${tag}>
 `;
   };
+  const allKpi = () => d.all_totals ? `<p class="dk-cap">Все организации</p><section class="dkpis rise" style="--i:1">${kpiHtml(d.all_totals, false)}</section><p class="dk-cap">${esc(org1.name)}</p>` : "";
   page.insertAdjacentHTML("beforeend", `<div id="d-noterm"></div>`);
   function paintNoTerm() {                                                    // tasks without a term are in no period: say where they went
     const box = $("#d-noterm", page);
@@ -94,7 +96,8 @@ routes.dashboard = async function (page, params) {
     const b = $("#d-allp", box); if (b) b.onclick = () => { period = ""; reload(); };
   }
   page.insertAdjacentHTML("beforeend", `
-    <section class="dkpis rise" style="--i:1" id="d-kpis">${kpiHtml()}    </section>
+    <div id="d-allkpi">${allKpi()}</div>
+    <section class="dkpis rise" style="--i:1" id="d-kpis">${kpiHtml(T)}    </section>
     <section class="card rise dboard" style="--i:2">
       <div class="dtabs" role="tablist">${VIEWS.map(v => `<button type="button" role="tab" class="dtab" data-view="${v[0]}">${icon(v[2])}${v[1]}</button>`).join("")}</div>
       <div class="dtools"><input type="search" id="d-q" placeholder="Найти отдел…" aria-label="Найти отдел" value="${esc(st.q)}"><label class="switchrow" style="margin:0"><input type="checkbox" id="d-empty"${st.empty ? " checked" : ""}><span>Показывать отделы без задач</span></label><button type="button" class="btn sm" id="d-fold">Свернуть управления</button></div>
@@ -217,7 +220,7 @@ routes.dashboard = async function (page, params) {
     d = nd; T = d.totals; all = d.rows.concat(d.none ? [d.none] : []);
     const ys = new Set((d.periods || []).map(m => m.slice(0, 4)));
     if (period && !(d.periods || []).some(m => m.startsWith(period))) period = ys.has(period.slice(0, 4)) ? period.slice(0, 4) : "";      // the chosen month has no tasks by this date: the year, else all
-    paintPeriodBox(); paintNoTerm(); kp.innerHTML = kpiHtml(); paint(); syncUrl();
+    paintPeriodBox(); paintNoTerm(); kp.innerHTML = kpiHtml(T); $("#d-allkpi", page).innerHTML = allKpi(); paint(); syncUrl();
     [dash, kp].forEach(el => el && el.classList.remove("loading"));
   }
 
@@ -237,7 +240,7 @@ routes.dashboard = async function (page, params) {
   /* ---- every number opens its list ---- */
   const bounds = ym => { const last = new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(); return { date_from: ym + "-01", date_to: ym + "-" + String(last).padStart(2, "0") }; };
   page.addEventListener("click", e => {
-    const go1 = e.target.closest(".dk"); if (go1) { drill({ ...(go1.dataset.go ? { status: go1.dataset.go } : {}), ...periodBounds(period), scope: Z.scope, org: 1 }); return; }
+    const go1 = e.target.closest(".dk:not(.static)"); if (go1) { drill({ ...(go1.dataset.go ? { status: go1.dataset.go } : {}), ...periodBounds(period), scope: Z.scope, org: 1 }); return; }
     const chev = e.target.closest("[data-chev]");
     if (chev) {
       if (chev.classList.contains("off")) return;

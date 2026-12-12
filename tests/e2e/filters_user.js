@@ -26,7 +26,7 @@ let fails = 0; const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); 
   // the next person on the same computer starts with everything
   await p.request.post(BASE + "/logout"); await login(user.login, pw);
   ok(await p.locator("#pp-y").inputValue() === "", "the ordinary user starts with «all years», not with the administrator's year");
-  const shown = +(await p.locator(".dk:not(.ok):not(.no) .v").first().textContent()).replace(/\D/g, "");
+  const shown = +(await p.locator("#d-kpis .dk:not(.ok):not(.no) .v").first().textContent()).replace(/\D/g, "");
   ok(shown === all, `the user sees all the tasks (${shown} of ${all})`);
   await b.close(); console.log(fails ? fails + " FAILED" : "ALL PASS"); process.exit(fails ? 1 : 0);
 })();

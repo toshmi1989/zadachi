@@ -87,6 +87,10 @@ def test_the_dashboard_shows_the_other_organizations_as_rows_for_staff_only(admi
     assert r2["sum"]["done"] == 1 and r2["sum"]["open"] == 1 and "2026-12" in o["months"] and r2["months"]["2026-12"]["done"] + r2["months"]["2026-12"]["open"] == 2
     assert all(r["sum"]["done"] + r["sum"]["open"] == 0 for r in o["rows"] if r["id"] != 2)                    # nothing of it in the others
     assert d["totals"]["total"] == admin.get("/api/dashboard?scope=main").json()["totals"]["total"]
+    # the card «all organizations»: the first organization and the others together; the first organization's own card does not change
+    A, T = d["all_totals"], d["totals"]
+    assert A["done"] == T["done"] + sum(r["sum"]["done"] for r in o["rows"]) and A["open"] == T["open"] + sum(r["sum"]["open"] for r in o["rows"]) and A["total"] == A["done"] + A["open"] + A["info"]
+    assert A["total"] == T["total"] + 2 and A["open"] == T["open"] + 1
     # a number of the row opens exactly its list
     n = admin.get("/api/tasks?org=2&status=open&date_from=2026-12-01&date_to=2026-12-31&scope=main&size=50&by=close").json()["total"]
     assert n == r2["months"]["2026-12"]["open"]
@@ -97,7 +101,7 @@ def test_the_dashboard_shows_the_other_organizations_as_rows_for_staff_only(admi
     u = TestClient(app); u.post("/login", data={"login": "org.plain", "password": pw})
     admin.put("/api/settings", json={"users_tasks": "all"})
     try:
-        assert u.get("/api/dashboard").json()["orgs"] is None
+        assert u.get("/api/dashboard").json()["orgs"] is None and u.get("/api/dashboard").json()["all_totals"] is None
         assert not u.get("/api/tasks?org=2&q=OR01&status=all").json()["items"]                                  # «org=2» is ignored for them: it is the first organization's list
         assert u.get("/api/meta?org=2").json()["orgs"] == []
     finally:
