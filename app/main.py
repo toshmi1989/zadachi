@@ -37,7 +37,7 @@ app.include_router(edo.router)
 app.add_exception_handler(edo.EdoError, edo.edo_error_handler)
 
 OPEN_PATHS = ("/healthz", "/login", "/api/login-users", "/ijro-sync.user.js")
-BEARER_PATHS = ("/api/sync/job", "/api/sync/claim", "/api/sync/ingest", "/api/sync/export", "/api/sync/export-plan", "/api/sync/finish")   # opened with a key of the platform (collector in a browser), not with a cookie
+BEARER_PATHS = ("/api/sync/job", "/api/sync/claim", "/api/sync/ingest", "/api/sync/export", "/api/sync/export-plan", "/api/sync/finish", "/api/edo/ingest")   # opened with a key of the platform (collector in a browser), not with a cookie
 ADMIN_ONLY = re.compile(r"^/api/(users|units|orgs|import|settings|backup|audit|ai|closing|sync/(keys|review|apply|settings)|reminders/(settings|preview|run|log))(/|$)")
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",

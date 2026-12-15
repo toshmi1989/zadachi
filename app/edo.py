@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS edo_imports (
 def init() -> None:
     with tx() as c:
         c.executescript(TABLES)
+        if "ext_id" not in {r["name"] for r in c.execute("PRAGMA table_info(edo_tasks)")}:       # the id of the task on the site (the lists read by the browser script): rows from Excel have none
+            c.execute("ALTER TABLE edo_tasks ADD COLUMN ext_id TEXT NOT NULL DEFAULT ''")
         if not c.execute("SELECT 1 FROM edo_types LIMIT 1").fetchone():
             c.executemany("INSERT INTO edo_types(code, name, sort) VALUES (?,?,?)", [(code, name, i) for i, (code, name) in enumerate(TYPES_SEED)])
 
@@ -250,10 +252,11 @@ def with_keys(rows: list[dict]) -> list[dict]:
     return rows
 
 
-def import_rows(c, section: str, lst: str, rows: list[dict], filename: str, dry: bool) -> dict:
+def import_rows(c, section: str, lst: str, rows: list[dict], filename: str, dry: bool, user_id: int | None = None, keyed: bool = False) -> dict:
     if lst not in LISTS:
         raise EdoError("Неизвестный список")
-    with_keys(rows)
+    if not keyed:
+        with_keys(rows)
     stamp = now()
     types = {r["code"]: r["name"] for r in c.execute("SELECT code, name FROM edo_types")}
     staff = Staff(c)
@@ -290,19 +293,65 @@ def import_rows(c, section: str, lst: str, rows: list[dict], filename: str, dry:
         c.execute("DELETE FROM edo_tasks WHERE section=? AND list=? AND key=?", (section, lst, k))
     for r in rows:
         c.execute("""INSERT INTO edo_tasks(section, list, key, number, doc_date, doc_id, code, sender, summary, applicant, journal, due, status, kind, content, executors,
-                                           main_exec, answer, answered_at, loaded_at)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                           main_exec, answer, answered_at, loaded_at, ext_id)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                      ON CONFLICT(section, list, key) DO UPDATE SET number=excluded.number, doc_date=excluded.doc_date, doc_id=excluded.doc_id, code=excluded.code,
                         sender=excluded.sender, summary=excluded.summary, applicant=excluded.applicant, journal=excluded.journal, due=excluded.due, status=excluded.status,
                         kind=excluded.kind, content=excluded.content, executors=excluded.executors, main_exec=excluded.main_exec, answer=excluded.answer,
-                        answered_at=excluded.answered_at, loaded_at=excluded.loaded_at""",
+                        answered_at=excluded.answered_at, loaded_at=excluded.loaded_at, ext_id=excluded.ext_id""",
                   (section, lst, r["key"], r["number"], r["doc_date"], r["doc_id"], r["code"], r["sender"], r["summary"], r["applicant"], r["journal"], r["due"], r["status"],
-                   r["kind"], r["content"], r["executors"], r["main_exec"], r["answer"], r["answered_at"], stamp))
+                   r["kind"], r["content"], r["executors"], r["main_exec"], r["answer"], r["answered_at"], stamp, r.get("ext_id", "")))
     user = auth.CURRENT.get()
     c.execute("INSERT INTO edo_imports(section, list, filename, rows, created, updated, removed, user_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-              (section, lst, filename[:200], len(rows), created, updated, len(gone), user["id"] if user else None, stamp))
+              (section, lst, filename[:200], len(rows), created, updated, len(gone), user_id if user_id is not None else (user["id"] if user else None), stamp))
     audit(c, "edo.import", "edo", None, {"section": section, "list": lst, "rows": len(rows), "created": created, "removed": len(gone)})
     return summary
+
+
+# ---------------------------------------------------------------- the lists read by the browser script
+
+SYNC_NAME = "edo.ijro.uz (автоматически)"
+STATUS_TEXT = {"overdue": "Бажарилмаган", "progress": "Бажарилмоқда", "nodue": "Муддати белгиланманган"}
+MAX_SYNC_ROWS = 20000
+
+
+def _s(v, n: int) -> str:
+    return str(v if v is not None else "").replace("\r", "").strip()[:n]
+
+
+def ingest_rows(c, section: str, lst: str, raw: list, total, user_id: int | None) -> dict:
+    """One whole list of the site, read by the script of the browser (the same questions the site asks itself). It is a snapshot exactly like a file of Excel:
+    the tasks that are not in it any more are taken off. A task is known by its id on the site, so a status that moved is an update, not a new task.
+    A list that is not complete (fewer rows than the site counts) or an empty one over a filled list is refused: it would take tasks off by mistake."""
+    if section not in SECTIONS:
+        raise EdoError("Неизвестный раздел")
+    if lst not in LISTS:
+        raise EdoError("Неизвестный список")
+    if not isinstance(raw, list) or len(raw) > MAX_SYNC_ROWS:
+        raise EdoError("Строки списка переданы неверно")
+    staff = Staff(c)
+    rows, seen = [], set()
+    for x in raw:
+        if not isinstance(x, dict):
+            continue
+        ext = _s(x.get("ext_id"), 100)
+        if not ext or ext in seen:
+            continue
+        seen.add(ext)
+        names = [n for n in (_s(v, 120) for v in (x.get("main") or []) if isinstance(v, str)) if n]
+        everyone = [n for n in (_s(v, 120) for v in (x.get("executors") or []) if isinstance(v, str)) if n] or names
+        main = next((n for n in names if staff.find(n) is not None), names[0] if names else "")
+        rows.append({"key": "ext:" + ext, "ext_id": ext, "number": _s(x.get("number"), 80), "doc_date": day_of(x.get("doc_date")), "doc_id": _s(x.get("doc_id"), 40),
+                     "sender": _s(x.get("sender"), 300), "summary": _s(x.get("summary"), 600), "applicant": "", "journal": "", "due": day_of(x.get("due")),
+                     "status_text": STATUS_TEXT.get(x.get("status"), ""), "kind": "", "content": _s(x.get("content"), 1000), "executors": "\n".join(everyone), "main_exec": main,
+                     "answer": "", "answered_at": ""})
+    if isinstance(total, int) and not isinstance(total, bool) and len(rows) < total:
+        raise EdoError(f"Список неполный: прочитано {len(rows)} из {total}. Ничего не изменено.")
+    if not rows:
+        have = c.execute("SELECT COUNT(*) n FROM edo_tasks WHERE section=? AND list=?", (section, lst)).fetchone()["n"]
+        if have:
+            raise EdoError(f"Сайт вернул пустой список, а в базе {have} задач. Ничего не изменено: проверьте вход на сайт и повторите.")
+    return import_rows(c, section, lst, rows, SYNC_NAME, False, user_id=user_id, keyed=True)
 
 
 # ---------------------------------------------------------------- the matrix
@@ -487,6 +536,22 @@ async def api_import(request: Request, file: UploadFile = File(...), section: st
         raise EdoError("В файле нет ни одной строки задач")
     with tx() as c:
         return import_rows(c, section, list, rows, file.filename or "", bool(dry))
+
+
+@router.post("/ingest")
+async def api_ingest(request: Request):
+    """The browser script (the key of the platform, no cookie): one whole list of the site."""
+    key = getattr(request.state, "key", None)
+    if not key:
+        raise EdoError("Нужен ключ синхронизации", 401)
+    try:
+        body = await request.json()
+    except Exception:
+        raise EdoError("Нужен JSON")
+    if not isinstance(body, dict):
+        raise EdoError("Нужен JSON")
+    with tx() as c:
+        return ingest_rows(c, str(body.get("section") or ""), str(body.get("list") or ""), body.get("rows"), body.get("total"), key["created_by"])
 
 
 @router.get("/types")

@@ -207,3 +207,80 @@ def test_the_staff_can_be_edited_by_hand_with_the_names_as_the_site_writes_them(
     m = matrix(admin, "inbox")
     assert row_of(m, "karimov")["sum"]["t"] == 1 and m["rest"] is None
     admin.delete("/api/edo/data")
+
+
+# ---------------------------------------------------------------- the lists read by the browser script (a key of the platform, no cookie)
+
+def row(ext, number, status, main, due="2026-12-10", **more):
+    return {"ext_id": ext, "number": number, "doc_date": "2026-12-01", "doc_id": "DOC" + ext, "sender": "Sender", "summary": "", "content": "Content " + ext, "due": due,
+            "status": status, "main": main if isinstance(main, list) else [main], **more}
+
+
+def key_headers(admin):
+    return {"authorization": "Bearer " + admin.post("/api/sync/keys", json={"name": "edo script"}).json()["key"]}
+
+
+def ingest(headers, section, lst, rows, total="same"):
+    with TestClient(app) as anon:      # the script has no cookie: only the key
+        body = {"section": section, "list": lst, "rows": rows, "total": len(rows) if total == "same" else total}
+        return anon.post("/api/edo/ingest", json=body, headers=headers)
+
+
+def test_the_script_loads_a_list_and_the_tasks_are_known_by_their_id_on_the_site(admin):
+    assert admin.post("/api/edo/people/import", files={"file": ("s.xlsx", book(STAFF))}, data={"dry": "0"}).status_code == 200      # the staff of the file again (the test before edited it by hand)
+    h = key_headers(admin)
+    rows = [row("t1", "300-05", "overdue", "Sh.B.Xalilov"), row("t2", "301-05", "overdue", "Sh.B.Xalilov"), row("t3", "302--XDFU", "overdue", ["M.M.Karimov", "A.O.Ochilov"])]
+    r = ingest(h, "inbox", "overdue", rows)
+    assert r.status_code == 200, r.text
+    assert (r.json()["created"], r.json()["removed"], r.json()["rows"]) == (3, 0, 3)
+    m = matrix(admin, "inbox")
+    assert row_of(m, "xalilov")["cells"]["05"]["o"] == 2
+    assert row_of(m, "ochilov")["cells"]["XDFU"]["o"] == 1          # of two main executors the one of our structure gets the task
+    # the same list again, one task is done (gone), one has a new term: nothing is duplicated
+    again = ingest(h, "inbox", "overdue", [row("t1", "300-05", "overdue", "Sh.B.Xalilov", due="2026-12-20"), row("t3", "302--XDFU", "overdue", ["M.M.Karimov", "A.O.Ochilov"])]).json()
+    assert (again["created"], again["updated"], again["unchanged"], again["removed"]) == (0, 1, 1, 1)
+    items = admin.get("/api/edo/tasks", params={"section": "inbox", "status": "overdue"}).json()["items"]
+    assert sorted(t["number"] for t in items) == ["300-05", "302--XDFU"] and [t for t in items if t["number"] == "300-05"][0]["due"] == "2026-12-20"
+    assert [t["executors"] for t in items if t["number"] == "302--XDFU"][0] == ["M.M.Karimov", "A.O.Ochilov"]
+
+
+def test_a_task_without_a_term_is_in_progress_and_a_status_follows_the_site(admin):
+    h = key_headers(admin)
+    assert ingest(h, "appeal", "progress", [row("a1", "01/500", "progress", "M.M.Karimov"), row("a2", "01/501", "nodue", "M.M.Karimov", due="")]).status_code == 200
+    m = matrix(admin, "appeal")
+    assert m["totals"] == {"t": 2, "o": 0, "p": 1, "n": 1}
+    hist = admin.get("/api/edo/state").json()["history"][0]
+    assert hist["filename"] == "edo.ijro.uz (автоматически)" and hist["rows"] == 2 and hist["section"] == "appeal"
+
+
+def test_an_incomplete_or_an_empty_list_changes_nothing(admin):
+    h = key_headers(admin)
+    before = admin.get("/api/edo/tasks", params={"section": "appeal"}).json()["total"]
+    r = ingest(h, "appeal", "progress", [row("a1", "01/500", "progress", "M.M.Karimov")], total=5)
+    assert r.status_code == 400 and "неполный" in r.json()["error"]
+    r = ingest(h, "appeal", "progress", [], total=0)
+    assert r.status_code == 400 and "пустой" in r.json()["error"]
+    assert admin.get("/api/edo/tasks", params={"section": "appeal"}).json()["total"] == before
+    assert ingest(h, "sent", "overdue", [], total=0).status_code == 200            # an empty list over an empty list is fine
+
+
+def test_the_script_needs_a_key_and_cannot_read_the_dashboard(admin):
+    with TestClient(app) as anon:
+        assert anon.post("/api/edo/ingest", json={"section": "inbox", "list": "overdue", "rows": []}).status_code == 401
+        assert anon.post("/api/edo/ingest", json={"section": "inbox", "list": "overdue", "rows": []}, headers={"authorization": "Bearer nope"}).status_code == 401
+        h = key_headers(admin)
+        assert anon.get("/api/edo/state", headers=h).status_code == 401          # the key opens the loading only
+    assert ingest(h, "nowhere", "overdue", []).status_code == 400 and ingest(h, "inbox", "later", []).status_code == 400
+    assert TestClient(app).post("/api/edo/ingest", content=b"x", headers={**h, "content-type": "application/json"}).status_code == 400
+
+
+def test_the_lists_of_the_script_and_of_excel_replace_each_other(admin):
+    h = key_headers(admin)
+    assert ingest(h, "inbox", "progress", [row("p1", "400-05", "progress", "Sh.B.Xalilov")]).status_code == 200
+    assert [t["number"] for t in admin.get("/api/edo/tasks", params={"section": "inbox", "status": "progress"}).json()["items"]] == ["400-05"]
+    r = load(admin, "inbox", "progress", inbox(("500-05\n2026-12-01", PR, "Sh.B.Xalilov", "Sh.B.Xalilov")))
+    assert r.json()["removed"] >= 1
+    assert [t["number"] for t in admin.get("/api/edo/tasks", params={"section": "inbox", "status": "progress"}).json()["items"]] == ["500-05"]
+    r = ingest(h, "inbox", "progress", [row("p1", "400-05", "progress", "Sh.B.Xalilov")]).json()
+    assert (r["created"], r["removed"]) == (1, 1)
+    assert [t["number"] for t in admin.get("/api/edo/tasks", params={"section": "inbox", "status": "progress"}).json()["items"]] == ["400-05"]
