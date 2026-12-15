@@ -20,10 +20,10 @@ import re
 from datetime import datetime
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from . import auth
-from .db import audit, connect, now, tx
+from .db import MAX_PHOTO, audit, connect, now, photo_type, tx
 
 router = APIRouter(prefix="/api/edo")
 
@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS edo_tasks (
 CREATE INDEX IF NOT EXISTS edo_tasks_section ON edo_tasks(section, list);
 CREATE TABLE IF NOT EXISTS edo_types (code TEXT PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS edo_people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, grp TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS edo_photos (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, photo BLOB NOT NULL, v INTEGER NOT NULL DEFAULT 1);   -- by surname and initials, so that a new list of the staff keeps them
 CREATE TABLE IF NOT EXISTS edo_imports (
     id INTEGER PRIMARY KEY, section TEXT NOT NULL, list TEXT NOT NULL, filename TEXT NOT NULL DEFAULT '',
     rows INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
@@ -172,29 +173,41 @@ class Staff:
         return ids[0] if ids and len(ids) == 1 and not k[2] else None
 
 
+def pkey(name: str) -> str:
+    """The key of a person in edo_photos: «karimov|m|m»."""
+    k = name_key(name)
+    return "|".join(k) if k else ""
+
+
 def photo_index(c):
-    """A function «name of the employee -> address of the photo»: the photos are loaded on the page Users of the platform; the employee is found there by the surname and the initials
-    (read only: this module does not change the users)."""
+    """A function «name of the employee -> address of the photo». Two sources: the photos loaded on the page of the EDO settings (by the key of the name) and the photos of the users
+    of the platform (the page Users); the first wins. A person is found by the surname and the initials (read only: this module does not change the users)."""
     exact, loose = {}, {}
+
+    def put(k, src, ident, url):
+        exact.setdefault(k, url)
+        loose.setdefault((k[0], k[1]), {})[(src, ident)] = (url, k[2])
+    for r in c.execute("SELECT id, key, v FROM edo_photos"):
+        k = tuple((r["key"].split("|") + ["", ""])[:3])
+        put(k, "e", r["id"], f"/api/edo/photo/{r['id']}?v={r['v']}")
     for r in c.execute("SELECT id, name, excel_name, photo_v FROM users WHERE photo_v > 0"):
         for nm in (r["name"], r["excel_name"]):
             k = name_key(nm or "")
             if k:
-                exact.setdefault(k, r)
-                loose.setdefault((k[0], k[1]), {})[r["id"]] = (r, k[2])
+                put(k, "u", r["id"], f"/api/photo/{r['id']}?v={r['photo_v']}")
 
     def find(name: str) -> str:
         k = name_key(name)
         if not k:
             return ""
-        r = exact.get(k)
-        if r is None:
-            cand = loose.get((k[0], k[1]), {})
-            if len(cand) == 1:                       # one person with this surname and first initial; a patronymic that is missing on one side does not forbid
-                r0, k2 = next(iter(cand.values()))
-                if not k[2] or not k2:
-                    r = r0
-        return f"/api/photo/{r['id']}?v={r['photo_v']}" if r is not None else ""
+        if k in exact:
+            return exact[k]
+        cand = loose.get((k[0], k[1]), {})
+        if len(cand) == 1:                       # one person with this surname and first initial; a patronymic that is missing on one side does not forbid
+            url, k2 = next(iter(cand.values()))
+            if not k[2] or not k2:
+                return url
+        return ""
     return find
 
 
@@ -657,9 +670,57 @@ def api_people(request: Request):
     _user(request)
     c = connect()
     try:
-        return {"items": [dict(r) for r in c.execute("SELECT id, name, grp FROM edo_people ORDER BY sort, id")]}
+        find = photo_index(c)
+        own = {r["key"] for r in c.execute("SELECT key FROM edo_photos")}
+        return {"items": [dict(r) | {"photo": find(r["name"]), "own": pkey(r["name"]) in own} for r in c.execute("SELECT id, name, grp FROM edo_people ORDER BY sort, id")]}
     finally:
         c.close()
+
+
+@router.get("/photo/{pid}")
+def api_photo(request: Request, pid: int):
+    """The photo of an employee of the list (administrator and specialist, as the dashboard itself)."""
+    _user(request)
+    c = connect()
+    try:
+        r = c.execute("SELECT photo FROM edo_photos WHERE id=?", (pid,)).fetchone()
+    finally:
+        c.close()
+    if not r:
+        raise EdoError("Фото нет", 404)
+    b = bytes(r["photo"])
+    return Response(b, media_type=photo_type(b) or "image/jpeg", headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/photo")
+async def api_photo_put(request: Request, name: str = Form(...), file: UploadFile = File(...)):
+    """The photo of an employee of the list (the browser cuts a square and makes it small). The person is found later by the surname and the initials, so the photo survives a new list."""
+    _admin(request)
+    key = pkey(name)
+    if not key:
+        raise EdoError("Сначала впишите имя сотрудника: «ФАМИЛИЯ ИМЯ ОТЧЕСТВО» или «M.M.Karimov»")
+    data = await file.read(MAX_PHOTO + 1)
+    if len(data) > MAX_PHOTO:
+        raise EdoError("Фото слишком большое (не больше 600 КБ)", 413)
+    if not photo_type(data):
+        raise EdoError("Нужен снимок в формате JPG, PNG или WebP")
+    with tx() as c:
+        c.execute("INSERT INTO edo_photos(key, photo, v) VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET photo=excluded.photo, v=v+1", (key, data))
+        audit(c, "edo.photo", "edo", None, {"bytes": len(data)})
+        r = photo_index(c)(name)
+    return {"photo": r}
+
+
+@router.delete("/photo")
+def api_photo_delete(request: Request, name: str):
+    _admin(request)
+    key = pkey(name)
+    with tx() as c:
+        if key:
+            c.execute("DELETE FROM edo_photos WHERE key=?", (key,))
+            audit(c, "edo.photo_delete", "edo", None, {})
+        r = photo_index(c)(name)
+    return {"photo": r}                                   # what is left: the photo of the user of the platform with the same name, or nothing
 
 
 @router.put("/people")

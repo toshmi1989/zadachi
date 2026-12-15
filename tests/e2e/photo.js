@@ -51,6 +51,22 @@ const login = async (p, user, pw) => { await p.goto(BASE + "/login"); await p.cl
   await p.locator(".ucard", { hasText: login_ }).locator('[data-a="photo"]').click(); await p.waitForSelector("#ph-del"); await p.click("#ph-del");
   await p.waitForFunction(l => ![...document.querySelectorAll(".ucard")].find(c => c.textContent.includes(l)).querySelector(".av.ph"), login_, { timeout: 5000 });
   ok(true, "the photo is deleted: the initials are back");
+  /* an employee of the EDO list who is not a user of the platform: the photo is loaded on the settings of the EDO */
+  ok(await p.evaluate(() => getComputedStyle(document.querySelector(".av.lg:not(.ph)") || document.body).display) !== "inline-flex", "the initials in the big avatars are centered (the legend class .lg does not take them)");
+  await p.goto(BASE + "/#/edo?tab=settings"); await p.waitForSelector("#p-det"); await p.click("#p-det summary");
+  const row = p.locator("#s-people tbody tr", { has: p.locator('input[value*="NASIROVA" i]') }).first();
+  ok(await row.locator(".ph-mini").count() === 1 && await row.locator(".ph-mini .av.ph").count() === 0, "every row of the staff has a button with the avatar; no photo yet");
+  await row.locator(".ph-mini").click(); await p.waitForSelector("#ph-file", { state: "attached" });
+  await p.setInputFiles("#ph-file", PIC); await p.waitForSelector("#ph-cv", { state: "visible" }); await p.click("#ph-save");
+  await p.waitForSelector("#s-people .ph-mini .av.ph img", { timeout: 8000 });
+  ok(await p.locator("#s-people .ph-mini .av.ph img").count() === 1, "the photo is saved: the row shows it");
+  await p.goto(BASE + "/#/edo?section=sent"); await p.waitForSelector(".edo-card");
+  const nas = p.locator(".edo-card", { hasText: "Nasirova" }); await nas.locator(".edo-av.ph img").waitFor({ timeout: 5000 });
+  ok(await nas.locator(".edo-av.ph img").evaluate(i => i.complete && i.naturalWidth > 0 || new Promise(r => { i.onload = () => r(i.naturalWidth > 0); setTimeout(() => r(false), 3000); })), "the card of the employee without an account shows the photo");
+  await p.goto(BASE + "/#/edo?tab=settings"); await p.waitForSelector("#p-det"); await p.click("#p-det summary");
+  const row2 = p.locator("#s-people tbody tr", { has: p.locator('input[value*="NASIROVA" i]') }).first(); await row2.locator(".ph-mini").click(); await p.waitForSelector("#ph-del"); await p.click("#ph-del");
+  await p.waitForFunction(() => !document.querySelector("#s-people .ph-mini .av.ph"), null, { timeout: 5000 });
+  ok(true, "the photo is deleted: the initials are back");
   ok(errs.length === 0, "no JS errors" + (errs.length ? ": " + errs.slice(0, 3).join(" | ") : ""));
   console.log(fails ? `\n${fails} FAILED` : "\nALL PASS"); await b.close(); process.exit(fails ? 1 : 0);
 })();

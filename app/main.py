@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import auth, backup, closing, edo, importer, ijro, reminders, report, site_import, stats, tasks, telegram
-from .db import STATUSES, audit, connect, init_db, now, setting, today, tx
+from .db import MAX_PHOTO, STATUSES, audit, connect, init_db, now, photo_type, setting, today, tx
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(BASE, "static")
@@ -100,7 +100,7 @@ async def guard(request: Request, call_next):
                 auth.CURRENT.reset(token)
         for k, v in SECURITY_HEADERS.items():
             resp.headers.setdefault(k, v)
-        if path.startswith("/api/photo/") and resp.status_code == 200:
+        if (path.startswith("/api/photo/") or path.startswith("/api/edo/photo/")) and resp.status_code == 200:
             pass                                                     # the picture of a person keeps its own header: private, for a day (the address carries the version)
         elif path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
@@ -734,19 +734,6 @@ async def api_user_update(request: Request, uid: int):
         linked = relink(c, uid, name, excel)
         audit(c, "user.update", "user", uid, {"role": role, "active": bool(active), "unit_id": unit})
     return {"ok": True, "linked_tasks": linked}
-
-
-MAX_PHOTO = 600 * 1024
-
-
-def photo_type(b: bytes) -> str:
-    if b[:3] == b"\xff\xd8\xff":
-        return "image/jpeg"
-    if b[:8] == b"\x89PNG\r\n\x1a\n":
-        return "image/png"
-    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
-        return "image/webp"
-    return ""
 
 
 @app.post("/api/users/{uid}/photo")

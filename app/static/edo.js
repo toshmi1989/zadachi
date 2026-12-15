@@ -274,16 +274,24 @@ async function edoSettings(box) {
   const pc = $("#s-people", box); let P = people.items.map(x => ({ ...x })), pOpen = false;
   const paintPeople = () => {
     const groups = [...new Set(P.map(p => p.grp))];
-    pc.innerHTML = `<div class="card-head"><div><h2>Сотрудники</h2><p class="sub">Исполнитель задачи («M.M.Karimov») ищется в этом списке по фамилии и инициалам. Кого в списке нет, тот показан отдельно, под таблицей сотрудников. Всего: <b>${P.length}</b></p></div></div>
+    pc.innerHTML = `<div class="card-head"><div><h2>Сотрудники</h2><p class="sub">Исполнитель задачи («M.M.Karimov») ищется в этом списке по фамилии и инициалам. Кого в списке нет, тот показан отдельно, под таблицей сотрудников. Фото сотрудника: кнопка с аватаркой в его строке; если фото уже загружено в разделе «Пользователи» на платформе, оно подтянется само. Всего: <b>${P.length}</b></p></div></div>
       <div class="inl" style="margin-bottom:10px;flex-wrap:wrap"><label class="btn sm">${icon("upload")}Загрузить список из Excel<input type="file" id="p-file" accept=".xlsx" hidden></label><span class="hint">Колонки «№» и «Ф.И.Ш»; над сотрудниками — название отдела. Список в файле заменит текущий.</span></div>
       <div id="p-res"></div>
       <details id="p-det"${pOpen ? " open" : ""}><summary class="btn sm" style="margin-bottom:10px">Показать и изменить список</summary>
-      <div class="scroll-x"><table class="plain edo-edit"><thead><tr><th>Отдел</th><th>Сотрудник (ФАМИЛИЯ ИМЯ ОТЧЕСТВО или «M.M.Karimov» латиницей, как на сайте)</th><th></th></tr></thead><tbody>${P.map((p, i) => `<tr><td><input data-i="${i}" data-f="grp" value="${esc(p.grp)}" list="p-groups" aria-label="Отдел"></td><td><input data-i="${i}" data-f="name" value="${esc(p.name)}" aria-label="Сотрудник"></td><td><button class="btn sm" data-del="${i}" aria-label="Удалить">${icon("trash")}</button></td></tr>`).join("")}</tbody></table></div>
+      <div class="scroll-x"><table class="plain edo-edit"><thead><tr><th>Фото</th><th>Отдел</th><th>Сотрудник (ФАМИЛИЯ ИМЯ ОТЧЕСТВО или «M.M.Karimov» латиницей, как на сайте)</th><th></th></tr></thead><tbody>${P.map((p, i) => `<tr><td><button type="button" class="ph-mini" data-ph="${i}" data-tip="Загрузить фото" aria-label="Фото">${p.photo ? `<span class="av ph"><img src="${esc(p.photo)}" alt="" loading="lazy"></span>` : avatar(i + 1, p.name || "?", "")}</button></td><td><input data-i="${i}" data-f="grp" value="${esc(p.grp)}" list="p-groups" aria-label="Отдел"></td><td><input data-i="${i}" data-f="name" value="${esc(p.name)}" aria-label="Сотрудник"></td><td><button class="btn sm" data-del="${i}" aria-label="Удалить">${icon("trash")}</button></td></tr>`).join("")}</tbody></table></div>
       <datalist id="p-groups">${groups.map(g => `<option value="${esc(g)}">`).join("")}</datalist>
       <div class="acts" style="justify-content:flex-start"><button class="btn sm" id="p-add">${icon("plus")}Добавить сотрудника</button><button class="btn sm pri" id="p-save">Сохранить</button></div></details>`;
     $("#p-det", pc).ontoggle = e => { pOpen = e.target.open; };
     $$("input[data-f]", pc).forEach(inp => inp.oninput = () => { P[+inp.dataset.i][inp.dataset.f] = inp.value; });
     $$("[data-del]", pc).forEach(b => b.onclick = () => { P.splice(+b.dataset.del, 1); paintPeople(); });
+    $$("[data-ph]", pc).forEach(b => b.onclick = () => {
+      const p = P[+b.dataset.ph], nm = String(p.name || "").trim();
+      if (!/\S+\s+\S+/.test(nm) && !/\./.test(nm)) return toast("Сначала впишите имя сотрудника", "error");
+      photoDialog({ name: nm, empty: avatar(+b.dataset.ph + 1, nm, "lg"), has: !!p.own,
+        save: async blob => { const f = new FormData(); f.append("name", nm); f.append("file", blob, "photo.jpg"); await api("/api/edo/photo", { method: "POST", form: f }); },
+        del: async () => { await api("/api/edo/photo?name=" + encodeURIComponent(nm), { method: "DELETE" }); } },
+        async () => { const fresh = await api("/api/edo/people"); P.forEach(x => { const m = fresh.items.find(y => y.name === x.name); if (m) { x.photo = m.photo; x.own = m.own; } }); paintPeople(); });
+    });
     $("#p-add", pc).onclick = () => { P.push({ name: "", grp: P.length ? P[P.length - 1].grp : "" }); paintPeople(); const ins = $$("input[data-f]", pc); ins[ins.length - 1].focus(); };
     $("#p-save", pc).onclick = async () => { try { await api("/api/edo/people", { method: "PUT", json: { items: P } }); toast("Сохранено"); people = await api("/api/edo/people"); P = people.items.map(x => ({ ...x })); paintPeople(); } catch (e) { toast(e.message, "error"); } };
     $("#p-file", pc).onchange = async e => {

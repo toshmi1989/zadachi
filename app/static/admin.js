@@ -54,7 +54,7 @@ routes.users = async function (page) {
     const b = e.target.closest("[data-a]"); if (!b) return;
     const u = items.find(x => x.id === +b.closest(".ucard").dataset.id);
     if (b.dataset.a === "tasks") return go("tasks", { assignee: u.id });
-    if (b.dataset.a === "photo") return photoDialog(u, async () => { await reload(); });
+    if (b.dataset.a === "photo") return userPhoto(u, async () => { await reload(); });
     if (b.dataset.a === "pw") {
       const r = await formDialog({ title: "Пароль для " + u.name, text: "Оставьте поле пустым, чтобы система придумала пароль сама. Старые входы пользователя будут завершены.", ok: "Выдать",
         fields: [{ name: "password", label: "Свой пароль (необязательно)", hint: "Не короче 8 символов" }],
@@ -74,14 +74,14 @@ routes.users = async function (page) {
   };
 };
 /* the photo of a person: the picture is moved and zoomed in a round frame, a square of it is cut and made small right here (the server gets a ready JPEG of a few tens of KB) */
-function photoDialog(u, done) {
+function photoDialog(o, done) {      // o: { name, empty: html of the avatar without a photo, has, save(file) -> Promise, del() -> Promise }
   const S = 240, OUT = 360;
-  const box = layer("modal", `<h2 style="margin:0">Фото сотрудника</h2><p class="hint" data-notr style="margin:4px 0 14px">${esc(u.name)}</p>
-    <div class="ph-edit"><div class="ph-stage"><canvas id="ph-cv" width="${S}" height="${S}" class="ph-canvas"></canvas><span class="ph-empty" id="ph-empty">${avatar(u.id, u.name, "lg")}</span></div>
+  const box = layer("modal", `<h2 style="margin:0">Фото сотрудника</h2><p class="hint" data-notr style="margin:4px 0 14px">${esc(o.name)}</p>
+    <div class="ph-edit"><div class="ph-stage"><canvas id="ph-cv" width="${S}" height="${S}" class="ph-canvas"></canvas><span class="ph-empty" id="ph-empty">${o.empty}</span></div>
       <div class="ph-side"><label class="btn"><input type="file" id="ph-file" accept="image/jpeg,image/png,image/webp" hidden>${icon("upload")}Выбрать фото</label>
         <label class="ph-zoom" id="ph-zw" hidden><span>Масштаб</span><input type="range" id="ph-zoom" min="1" max="3" step="0.01" value="1"></label>
         <p class="hint" id="ph-hint">Выберите снимок. Потом перетащите его мышью или пальцем, чтобы лицо было в центре круга.</p></div></div>
-    <div class="acts"><button class="btn pri" id="ph-save" disabled>Сохранить</button>${photoV(u.id) ? '<button class="btn" id="ph-del">Удалить фото</button>' : ""}<button class="btn" id="ph-x">Отмена</button></div>`);
+    <div class="acts"><button class="btn pri" id="ph-save" disabled>Сохранить</button>${o.has ? '<button class="btn" id="ph-del">Удалить фото</button>' : ""}<button class="btn" id="ph-x">Отмена</button></div>`);
   const cv = $("#ph-cv", box), g = cv.getContext("2d");
   let img = null, zoom = 1, ox = 0, oy = 0, drag = null;
   cv.hidden = true;
@@ -112,15 +112,18 @@ function photoDialog(u, done) {
   $("#ph-x", box).onclick = () => box.close();
   $("#ph-save", box).onclick = async () => {
     if (!img) return;
-    const out = document.createElement("canvas"); out.width = out.height = OUT; const o = out.getContext("2d"), q = place(OUT / S);
-    o.fillStyle = "#fff"; o.fillRect(0, 0, OUT, OUT); o.drawImage(img, q.x, q.y, q.w, q.h);
+    const out = document.createElement("canvas"); out.width = out.height = OUT; const og = out.getContext("2d"), q = place(OUT / S);
+    og.fillStyle = "#fff"; og.fillRect(0, 0, OUT, OUT); og.drawImage(img, q.x, q.y, q.w, q.h);
     const blob = await new Promise(r => out.toBlob(r, "image/jpeg", 0.88));
-    const f = new FormData(); f.append("file", blob, "photo.jpg");
-    try { const r = await api(`/api/users/${u.id}/photo`, { method: "POST", form: f }); Z.photos[u.id] = r.photo_v; refreshMe(u); box.close(); toast("Фото сохранено"); done(); } catch (er) { toast(er.message, "error"); }
+    try { await o.save(blob); box.close(); toast("Фото сохранено"); done(); } catch (er) { toast(er.message, "error"); }
   };
   const del = $("#ph-del", box);
-  if (del) del.onclick = async () => { try { await api(`/api/users/${u.id}/photo`, { method: "DELETE" }); delete Z.photos[u.id]; refreshMe(u); box.close(); toast("Фото удалено"); done(); } catch (er) { toast(er.message, "error"); } };
+  if (del) del.onclick = async () => { try { await o.del(); box.close(); toast("Фото удалено"); done(); } catch (er) { toast(er.message, "error"); } };
 }
+/* the photo of a user of the platform */
+const userPhoto = (u, done) => photoDialog({ name: u.name, empty: avatar(u.id, u.name, "lg"), has: !!photoV(u.id),
+  save: async blob => { const f = new FormData(); f.append("file", blob, "photo.jpg"); const r = await api(`/api/users/${u.id}/photo`, { method: "POST", form: f }); Z.photos[u.id] = r.photo_v; refreshMe(u); },
+  del: async () => { await api(`/api/users/${u.id}/photo`, { method: "DELETE" }); delete Z.photos[u.id]; refreshMe(u); } }, done);
 const refreshMe = u => { const m = $("#me-av"); if (m && Z.me && Z.me.id === u.id) m.outerHTML = avatar(u.id, u.name, "").replace("<span", '<span id="me-av"'); };      // the avatar in the header, if it is the own photo
 routes.users.title = "Пользователи";
 

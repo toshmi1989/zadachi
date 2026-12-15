@@ -477,6 +477,20 @@ def put_settings(c, values: dict) -> None:
         c.execute("INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, str(v)))
 
 
+MAX_PHOTO = 600 * 1024
+
+
+def photo_type(b: bytes) -> str:
+    """The media type of a picture by its first bytes ('' for anything else): the photos of the users and of the EDO staff."""
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
 def audit(c: sqlite3.Connection, action: str, entity: str = "", entity_id: int | None = None, details: dict | None = None) -> None:
     from . import auth
 

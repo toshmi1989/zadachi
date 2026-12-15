@@ -77,3 +77,52 @@ def test_the_card_of_the_edo_dashboard_gets_the_photo_by_the_name(admin):
     rows = [r for g in admin.get("/api/edo/dashboard?section=sent").json()["groups"] for r in g["rows"]]
     mine = next(r for r in rows if r["name"] == "PHOTOEV PAVEL PETROVICH")
     assert mine["photo"] == f"/api/photo/{uid}?v={v}" and next(r for r in rows if r["name"] == "NOPHOTO NIKITA NIKOLAEVICH")["photo"] == ""
+
+
+def login_as(admin, login, role):
+    r = admin.post("/api/users", json={"name": "Spec " + login, "login": login, "password": "Passw0rd-" + login, "role": role})
+    assert r.status_code == 200, r.text
+    c = TestClient(app)
+    c.post("/login", data={"login": login, "password": "Passw0rd-" + login}, follow_redirects=False)
+    return c
+
+
+def test_photo_of_an_employee_who_is_not_a_user(admin):
+    """An employee of the EDO list without an account on the platform: the photo is loaded on the settings of the EDO, by the name; it survives a new list; the photo of a user is the second choice."""
+    c = connect(); c.execute("DELETE FROM edo_people"); c.execute("DELETE FROM edo_photos")
+    c.execute("INSERT INTO edo_people(name, grp, sort) VALUES ('ZZPHOTO ZAKIR ZAKIROVICH', 'A', 0), ('ZZOTHER OLEG OLEGOVICH', 'A', 1)"); c.commit(); c.close()
+    r = admin.post("/api/edo/photo", data={"name": "ZZPHOTO ZAKIR ZAKIROVICH"}, files={"file": ("a.jpg", JPG, "image/jpeg")})
+    assert r.status_code == 200 and r.json()["photo"].startswith("/api/edo/photo/") and r.json()["photo"].endswith("?v=1")
+    url = r.json()["photo"]
+    g = admin.get(url.split("?")[0])
+    assert g.status_code == 200 and g.content == JPG and "max-age" in g.headers["cache-control"]
+    people = {p["name"]: p for p in admin.get("/api/edo/people").json()["items"]}
+    assert people["ZZPHOTO ZAKIR ZAKIROVICH"]["photo"] == url and people["ZZPHOTO ZAKIR ZAKIROVICH"]["own"] and people["ZZOTHER OLEG OLEGOVICH"]["photo"] == ""
+    admin.put("/api/edo/people", json={"items": [{"name": "ZZPHOTO ZAKIR ZAKIROVICH", "grp": "B"}, {"name": "ZZOTHER OLEG OLEGOVICH", "grp": "B"}]})        # a new list: the ids of the people change, the photo stays
+    rows = {r["name"]: r for g in admin.get("/api/edo/dashboard?section=sent").json()["groups"] for r in g["rows"]}
+    assert rows["ZZPHOTO ZAKIR ZAKIROVICH"]["photo"] == url and rows["ZZOTHER OLEG OLEGOVICH"]["photo"] == ""
+    r2 = admin.post("/api/edo/photo", data={"name": "Z.Z.Zzphoto"}, files={"file": ("a.png", PNG, "image/png")})      # the short form of the name is the same person
+    assert r2.json()["photo"].endswith("?v=2") and admin.get(r2.json()["photo"].split("?")[0]).headers["content-type"] == "image/png"
+    # the photo of a user with the same name is the second choice
+    uid = mkuser(admin, "ph.two", "Zzphoto Zakir Zakirovich") if not any(u["login"] == "ph.two" for u in admin.get("/api/users").json()["items"]) else next(u["id"] for u in admin.get("/api/users").json()["items"] if u["login"] == "ph.two")
+    admin.patch(f"/api/users/{uid}", json={"name": "Zzphoto Zakir Zakirovich"})
+    admin.post(f"/api/users/{uid}/photo", files={"file": ("a.jpg", JPG, "image/jpeg")})
+    d = admin.delete("/api/edo/photo", params={"name": "ZZPHOTO ZAKIR ZAKIROVICH"})
+    assert d.status_code == 200 and d.json()["photo"].startswith(f"/api/photo/{uid}?v=")          # the own photo is gone, the photo of the user shows
+    assert not admin.get("/api/edo/people").json()["items"][0]["own"]
+    admin.delete(f"/api/users/{uid}/photo")
+    assert admin.get("/api/edo/people").json()["items"][0]["photo"] == ""
+
+
+def test_edo_photo_rules(admin):
+    admin.put("/api/edo/people", json={"items": [{"name": "ZZPHOTO ZAKIR ZAKIROVICH", "grp": "B"}]})
+    assert admin.post("/api/edo/photo", data={"name": "x"}, files={"file": ("a.jpg", JPG, "image/jpeg")}).status_code == 400            # not a name
+    assert admin.post("/api/edo/photo", data={"name": "ZZPHOTO ZAKIR ZAKIROVICH"}, files={"file": ("a.txt", b"hello", "text/plain")}).status_code == 400
+    assert admin.post("/api/edo/photo", data={"name": "ZZPHOTO ZAKIR ZAKIROVICH"}, files={"file": ("a.jpg", JPG + b"0" * (600 * 1024), "image/jpeg")}).status_code == 413
+    ok_ = admin.post("/api/edo/photo", data={"name": "ZZPHOTO ZAKIR ZAKIROVICH"}, files={"file": ("a.jpg", JPG, "image/jpeg")}).json()["photo"]
+    spec, user = login_as(admin, "ph.spec", "specialist"), login_as(admin, "ph.usr", "user")
+    assert spec.get(ok_.split("?")[0]).status_code == 200                                                                               # the specialist sees the dashboard, so the photos too
+    assert spec.post("/api/edo/photo", data={"name": "ZZPHOTO ZAKIR ZAKIROVICH"}, files={"file": ("a.jpg", JPG, "image/jpeg")}).status_code == 403
+    assert spec.delete("/api/edo/photo", params={"name": "ZZPHOTO ZAKIR ZAKIROVICH"}).status_code == 403
+    assert user.get(ok_.split("?")[0]).status_code == 403
+    d = connect(); d.execute("DELETE FROM users WHERE login IN ('ph.spec', 'ph.usr')"); d.execute("DELETE FROM edo_photos"); d.commit(); d.close()
