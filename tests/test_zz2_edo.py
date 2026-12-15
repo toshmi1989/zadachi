@@ -45,7 +45,7 @@ def admin():
         yield c
         d = connect()
         d.execute("DELETE FROM edo_tasks"); d.execute("DELETE FROM edo_people"); d.execute("DELETE FROM edo_imports")
-        d.execute("DELETE FROM users WHERE login IN ('edo.spec', 'edo.user')")
+        d.execute("DELETE FROM users WHERE login IN ('edo.spec', 'edo.user', 'edo.spec2')")
         d.commit(); d.close()
 
 
@@ -217,7 +217,7 @@ def row(ext, number, status, main, due="2026-12-10", **more):
 
 
 def key_headers(admin):
-    return {"authorization": "Bearer " + admin.post("/api/sync/keys", json={"name": "edo script"}).json()["key"]}
+    return {"authorization": "Bearer " + admin.post("/api/edo/keys", json={"name": "edo script"}).json()["key"]}
 
 
 def ingest(headers, section, lst, rows, total="same"):
@@ -284,3 +284,31 @@ def test_the_lists_of_the_script_and_of_excel_replace_each_other(admin):
     r = ingest(h, "inbox", "progress", [row("p1", "400-05", "progress", "Sh.B.Xalilov")]).json()
     assert (r["created"], r["removed"]) == (1, 1)
     assert [t["number"] for t in admin.get("/api/edo/tasks", params={"section": "inbox", "status": "progress"}).json()["items"]] == ["400-05"]
+
+
+def test_the_key_of_edo_opens_edo_only_and_the_key_of_the_tasks_does_not_open_edo(admin):
+    edo_h = key_headers(admin)
+    tasks_h = {"authorization": "Bearer " + admin.post("/api/sync/keys", json={"name": "tasks collector"}).json()["key"]}
+    assert ingest(tasks_h, "inbox", "overdue", []).status_code == 401                      # the key of the tasks collector does not load EDO
+    with TestClient(app) as anon:
+        assert anon.get("/api/sync/job", headers=edo_h).status_code == 401                 # and the key of EDO does not touch the synchronisation of the tasks
+        assert anon.get("/api/sync/job", headers=tasks_h).status_code == 200
+    names = [k["name"] for k in admin.get("/api/sync/keys").json()["items"]]
+    assert "tasks collector" in names and "edo script" not in names                        # the page of the tasks does not show the keys of EDO
+    mine = admin.get("/api/edo/keys").json()["items"]
+    assert [k["name"] for k in mine if k["name"] == "edo script"] and "tasks collector" not in [k["name"] for k in mine]
+    kid = [k["id"] for k in mine if k["name"] == "edo script"][0]
+    assert admin.delete(f"/api/sync/keys/{kid}").status_code == 404                        # the tasks page cannot revoke it either
+    assert admin.delete(f"/api/edo/keys/{kid}").status_code == 200
+    assert ingest(edo_h, "inbox", "overdue", []).status_code == 401                        # revoked
+
+
+def test_the_keys_of_edo_are_for_the_administrator_and_the_script_has_its_own_address(admin):
+    with user_client(admin, "edo.spec2", "specialist") as c:
+        assert c.get("/api/edo/keys").status_code == 403 and c.post("/api/edo/keys", json={}).status_code == 403
+    with TestClient(app) as anon:
+        r = anon.get("/edo-sync.user.js", headers={"host": "zadachi.example"})
+        assert r.status_code == 200 and "@name         EDO:" in r.text and "http://zadachi.example" in r.text and "{{" not in r.text
+        assert "/ijro-sync.user.js" not in r.text and "zadachi-edo" in r.text
+        old = anon.get("/ijro-sync.user.js", headers={"host": "zadachi.example"}).text
+        assert "incoming-list-by-recipient" not in old and "/api/edo/" not in old           # the script of the tasks does not know EDO

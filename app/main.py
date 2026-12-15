@@ -36,7 +36,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(edo.router)
 app.add_exception_handler(edo.EdoError, edo.edo_error_handler)
 
-OPEN_PATHS = ("/healthz", "/login", "/api/login-users", "/ijro-sync.user.js")
+OPEN_PATHS = ("/healthz", "/login", "/api/login-users", "/ijro-sync.user.js", "/edo-sync.user.js")
 BEARER_PATHS = ("/api/sync/job", "/api/sync/claim", "/api/sync/ingest", "/api/sync/export", "/api/sync/export-plan", "/api/sync/finish", "/api/edo/ingest")   # opened with a key of the platform (collector in a browser), not with a cookie
 ADMIN_ONLY = re.compile(r"^/api/(users|units|orgs|import|settings|backup|audit|ai|closing|sync/(keys|review|apply|settings)|reminders/(settings|preview|run|log))(/|$)")
 SECURITY_HEADERS = {
@@ -66,7 +66,7 @@ async def guard(request: Request, call_next):
                 return JSONResponse({"error": "Слишком много неверных ключей. Подождите 15 минут."}, 429)
             c = connect()
             try:
-                key = ijro.check_key(c, request.headers.get("authorization"))
+                key = ijro.check_key(c, request.headers.get("authorization"), "edo" if path.startswith("/api/edo/") else "tasks")
                 c.commit()
             finally:
                 c.close()
@@ -1512,6 +1512,15 @@ def ijro_script(request: Request):
     return Response(text, media_type="text/javascript; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/edo-sync.user.js")
+def edo_script(request: Request):
+    """The script of the EDO section for the browser (Tampermonkey): a script of its own, with its own panel and its own key; it holds no secret."""
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    text = open(os.path.join(STATIC, "edo-sync.user.js"), encoding="utf-8").read().replace("{{ORIGIN}}", f"{proto}://{host}").replace("{{HOST}}", host.split(":")[0])
+    return Response(text, media_type="text/javascript; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/api/sync/job")
 def api_sync_job(request: Request, resume: int = 0):
     c = connect()
@@ -1599,7 +1608,7 @@ def api_sync_keys():
     c = connect()
     try:
         return {"items": [{"id": r["id"], "name": r["name"], "created_at": r["created_at"], "last_used": r["last_used"], "revoked": bool(r["revoked"])}
-                          for r in c.execute("SELECT * FROM sync_keys ORDER BY id DESC")]}
+                          for r in c.execute("SELECT * FROM sync_keys WHERE scope='tasks' ORDER BY id DESC")]}
     finally:
         c.close()
 
@@ -1616,7 +1625,7 @@ async def api_sync_key_create(request: Request):
 @app.delete("/api/sync/keys/{key_id}")
 def api_sync_key_revoke(key_id: int):
     with tx() as c:
-        if not c.execute("UPDATE sync_keys SET revoked=1 WHERE id=?", (key_id,)).rowcount:
+        if not c.execute("UPDATE sync_keys SET revoked=1 WHERE id=? AND scope='tasks'", (key_id,)).rowcount:
             bad("Ключ не найден", 404)
         audit(c, "sync.key_revoke", "sync", key_id, {})
     return {"ok": True}

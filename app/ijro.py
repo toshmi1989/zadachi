@@ -307,22 +307,22 @@ def stage_ids(c, key: str) -> list[int]:
 
 # ---------------------------------------------------------------- keys of this platform
 
-def new_key(c, name: str, user_id: int) -> str:
+def new_key(c, name: str, user_id: int, scope: str = "tasks") -> str:
     key = "zk_" + secrets.token_urlsafe(32)
-    c.execute("INSERT INTO sync_keys(name, key_hash, created_by, created_at) VALUES (?,?,?,?)",
-              (name.strip()[:60] or "Ключ", hashlib.sha256(key.encode()).hexdigest(), user_id, now()))
+    c.execute("INSERT INTO sync_keys(name, key_hash, created_by, created_at, scope) VALUES (?,?,?,?,?)",
+              (name.strip()[:60] or "Ключ", hashlib.sha256(key.encode()).hexdigest(), user_id, now(), scope))
     return key
 
 
-def check_key(c, header: str | None):
-    """The row of a valid, not revoked key, or None. Only a hash is stored, so a copy of the database does not open anything."""
+def check_key(c, header: str | None, scope: str = "tasks"):
+    """The row of a valid, not revoked key of this side ('tasks' or 'edo'), or None. Only a hash is stored, so a copy of the database does not open anything."""
     if not header or not header.lower().startswith("bearer "):
         return None
     key = header[7:].strip()
     if not key.startswith("zk_") or len(key) > 100:
         return None
     h = hashlib.sha256(key.encode()).hexdigest()
-    row = c.execute("SELECT * FROM sync_keys WHERE key_hash=? AND revoked=0", (h,)).fetchone()
+    row = c.execute("SELECT * FROM sync_keys WHERE key_hash=? AND revoked=0 AND scope=?", (h, scope)).fetchone()
     if row and hmac.compare_digest(row["key_hash"], h):
         c.execute("UPDATE sync_keys SET last_used=? WHERE id=?", (now(), row["id"]))
         return row

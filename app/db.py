@@ -273,6 +273,7 @@ DEFAULT_SETTINGS = {
     "ijro_card_tpl": "",          # address of a task card on edo.ijro.uz: {section_path} and {id} are substituted
 }
 MIGRATIONS = [
+    "ALTER TABLE sync_keys ADD COLUMN scope TEXT NOT NULL DEFAULT 'tasks'",       # 'tasks' (the collector of the tasks) or 'edo' (the script of the EDO section): a key opens its own side only
     "ALTER TABLE tasks ADD COLUMN close_src TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE tasks ADD COLUMN close_note TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE users ADD COLUMN tg_chat_id TEXT NOT NULL DEFAULT ''",

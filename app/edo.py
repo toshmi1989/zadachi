@@ -554,6 +554,42 @@ async def api_ingest(request: Request):
         return ingest_rows(c, str(body.get("section") or ""), str(body.get("list") or ""), body.get("rows"), body.get("total"), key["created_by"])
 
 
+@router.get("/keys")
+def api_keys(request: Request):
+    _admin(request)
+    c = connect()
+    try:
+        return {"items": [{"id": r["id"], "name": r["name"], "created_at": r["created_at"], "last_used": r["last_used"]}
+                          for r in c.execute("SELECT * FROM sync_keys WHERE scope='edo' AND revoked=0 ORDER BY id DESC")]}
+    finally:
+        c.close()
+
+
+@router.post("/keys")
+async def api_key_create(request: Request):
+    """A key of the EDO side: it opens /api/edo/ingest and nothing of the dashboard of the tasks. Shown once, only its hash stays."""
+    u = _admin(request)
+    try:
+        name = str((await request.json()).get("name") or "")
+    except Exception:
+        name = ""
+    from . import ijro
+    with tx() as c:
+        key = ijro.new_key(c, name or "Скрипт EDO", u["id"], "edo")
+        audit(c, "edo.key_create", "edo", None, {"name": name[:60]})
+    return {"key": key}
+
+
+@router.delete("/keys/{key_id}")
+def api_key_revoke(request: Request, key_id: int):
+    _admin(request)
+    with tx() as c:
+        if not c.execute("UPDATE sync_keys SET revoked=1 WHERE id=? AND scope='edo'", (key_id,)).rowcount:
+            raise EdoError("Ключ не найден", 404)
+        audit(c, "edo.key_revoke", "edo", key_id, {})
+    return {"ok": True}
+
+
 @router.get("/types")
 def api_types(request: Request):
     _user(request)

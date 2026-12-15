@@ -132,7 +132,7 @@ async function edoImport(box) {
   const slotOf = (s, l) => state.slots.find(x => x.section === s && x.list === l) || { rows: 0, loaded_at: "" };
   const paint = () => {
     box.innerHTML = `<p class="dhelp">Загрузите шесть файлов Excel с сайта: три списка, в каждом два файла (не выполнено и выполняется). <b>Каждый файл — весь список таким, каким он на сайте сейчас:</b> задачи, которых в новом файле нет, уходят с дашборда, остальные добавляются и обновляются. Другие списки и ничего из дашборда задач эта загрузка не трогает.</p>
-      <p class="dhelp"><b>Без файлов:</b> скрипт «Задачи ⇄ ijro» (раздел «Синхронизация», ставится в браузер, как и для остальных задач) на странице edo.ijro.uz по кнопке «EDO: обновить списки» сам читает эти шесть списков и обновляет их здесь; в «Последних загрузках» такие строки подписаны «edo.ijro.uz (автоматически)». Загрузка файлом остаётся запасным способом; список, пришедший из файла, и список от скрипта заменяют друг друга целиком.</p>
+      <div class="card" id="i-auto" style="margin-top:16px;box-shadow:none"></div>
       ${EDO_SECTIONS.map(s => `<div class="edo-sec"><h3>${esc(s[1])} <small>${esc(s[2])}</small></h3><div class="edo-slots">${EDO_LISTS.map(l => { const sl = slotOf(s[0], l[0]); const link = EDO_LINKS[s[0] + "/" + l[0]];
         return `<div class="edo-slot" data-s="${s[0]}" data-l="${l[0]}"><b>${l[1]} <small>${l[2]}</small></b>
           <span class="hint">${sl.rows ? `Сейчас в базе: <b>${sl.rows}</b> · загружено ${edoStamp(sl.loaded_at)}` : "Пока не загружено"}</span>
@@ -153,12 +153,32 @@ async function edoImport(box) {
             <br>Просрочено ${r.statuses.overdue} · в работе ${r.statuses.progress} · без срока ${r.statuses.nodue}${unk}${out}
             <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn sm pri" data-ok>Загрузить</button><button class="btn sm" data-no>Отмена</button></div></div>`;
           $("[data-no]", res).onclick = () => { res.innerHTML = ""; input.value = ""; };
-          $("[data-ok]", res).onclick = async e => { e.target.disabled = true; try { const x = await send(file, false); toast(`Загружено: ${x.rows} (новых ${x.created}, ушло ${x.removed})`); state = await api("/api/edo/state"); paint(); } catch (er) { toast(er.message, "error"); e.target.disabled = false; } };
+          $("[data-ok]", res).onclick = async e => { e.target.disabled = true; try { const x = await send(file, false); toast(`Загружено: ${x.rows} (новых ${x.created}, ушло ${x.removed})`); state = await api("/api/edo/state"); paint(); paintAuto(); } catch (er) { toast(er.message, "error"); e.target.disabled = false; } };
         } catch (e) { res.innerHTML = `<p class="err">${esc(e.message)}</p>`; input.value = ""; }
       };
     });
   };
-  paint();
+  /* the script of the browser: installed once, it reads the six lists from the site itself; it has its own key (it opens the loading of EDO and nothing of the tasks) */
+  const paintAuto = async () => {
+    const card = $("#i-auto", box); if (!card) return;
+    let keys = []; try { keys = (await api("/api/edo/keys")).items; } catch (e) { /* only not shown */ }
+    card.innerHTML = `<div class="card-head"><div><h2>Без файлов: скрипт для браузера</h2><p class="sub">Отдельный скрипт Tampermonkey со своей кнопкой «⇄ EDO» на сайте edo.ijro.uz. Он читает те же шесть списков и обновляет их здесь; на сайте ничего не меняется. К дашборду задач и его скрипту это отношения не имеет.</p></div></div>
+      <ol class="how"><li><a class="btn sm pri" href="/edo-sync.user.js" target="_blank" rel="noopener">${icon("download")}Установить скрипт</a> Tampermonkey предложит подтвердить установку.</li>
+        <li><button class="btn sm" id="k-new">${icon("plus")}Создать ключ</button> Ключ показывается один раз.<div id="k-shown"></div></li>
+        <li>Откройте edo.ijro.uz, нажмите «⇄ EDO» → «Ключ…», вставьте ключ, затем «Обновить списки».</li></ol>
+      <div id="k-list"></div>
+      <p class="hint">Список от скрипта и список из файла заменяют друг друга целиком; строки скрипта подписаны «edo.ijro.uz (автоматически)».</p>`;
+    const paintKeys = () => {
+      $("#k-list", card).innerHTML = keys.length ? `<table class="plain"><thead><tr><th>Ключ</th><th>Создан</th><th>Последний раз</th><th></th></tr></thead><tbody>${keys.map(k => `<tr><td data-notr>${esc(k.name)}</td><td class="nw">${edoStamp(k.created_at)}</td><td class="nw">${k.last_used ? edoStamp(k.last_used) : "—"}</td><td><button class="btn sm" data-rev="${k.id}">Отозвать</button></td></tr>`).join("")}</tbody></table>` : "";
+      $$("[data-rev]", card).forEach(b => b.onclick = async () => { try { await api("/api/edo/keys/" + b.dataset.rev, { method: "DELETE" }); toast("Ключ отозван"); keys = (await api("/api/edo/keys")).items; paintKeys(); } catch (e) { toast(e.message, "error"); } });
+    };
+    paintKeys();
+    $("#k-new", card).onclick = async () => {
+      try { const r = await api("/api/edo/keys", { method: "POST", json: { name: "Скрипт EDO" } }); $("#k-shown", card).innerHTML = `<p class="hint">Скопируйте сейчас: <code data-notr style="user-select:all;word-break:break-all">${esc(r.key)}</code></p>`; keys = (await api("/api/edo/keys")).items; paintKeys(); }
+      catch (e) { toast(e.message, "error"); }
+    };
+  };
+  paint(); paintAuto();
 }
 
 /* ───────────────────────── the settings ───────────────────────── */

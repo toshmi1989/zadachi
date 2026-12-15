@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Задачи ⇄ ijro: синхронизация статусов
 // @namespace    zadachi
-// @version      1.9.0
-// @description  Читает статусы и ответы по задачам на edo.ijro.uz из вашей уже открытой сессии и передаёт их в платформу «Задачи». Скачивает выгрузки «Hisobot» и читает списки раздела EDO (только чтение). Ничего не меняет на ijro.
+// @version      1.8.6
+// @description  Читает статусы и ответы по задачам на edo.ijro.uz из вашей уже открытой сессии и передаёт их в платформу «Задачи». Скачивает выгрузки «Hisobot» (только чтение). Ничего не меняет на ijro.
 // @match        https://edo.ijro.uz/*
 // @connect      {{HOST}}
 // @grant        GM_xmlhttpRequest
@@ -24,7 +24,7 @@
 (function (root) {
   "use strict";
   const SERVER = "{{ORIGIN}}";
-  const VERSION = "1.9.0";
+  const VERSION = "1.8.6";
 
   /* ───────────── MessagePack (the site speaks it in both directions) ───────────── */
   const te = new TextEncoder(), td = new TextDecoder();
@@ -76,7 +76,6 @@
     const ext = n => {   // type 13 carries a date: milliseconds as float64. Anything else is skipped.
       need(n + 1); const t = dv.getInt8(p); p += 1; let v = null;
       if (t === 13 && n === 8) v = dv.getFloat64(p); else if (t === 13 && n === 4) v = dv.getUint32(p) * 1000;
-      else if (t === 13 && n === 9 && buf[p] === 0xcb) v = dv.getFloat64(p + 1);      // the lists of the EDO section: a float64 (ms) written as MessagePack inside the extension
       p += n; return v;
     };
     function read() {
@@ -419,101 +418,7 @@
     throw last;
   }
 
-
-  /* ───────────── the lists of the EDO section of the site: «Ижро учун», «Мурожаатлар», «Юборилган» × not done / in progress ─────────────
-     The site asks its own API for a page of 50 rows (MessagePack, the same session headers). We ask the same questions, page by page, and hand each whole list to
-     the platform (/api/edo/ingest), where it replaces the list the way a file of Excel does. Only reading: nothing is pressed or changed on the site. */
-  const EDO = {
-    order: ["inbox", "appeal", "sent"],
-    names: { inbox: "Ижро учун", appeal: "Мурожаатлар", sent: "Юборилган" },
-    lists: { overdue: { label: "не выполнено", statuses: [10, 12, 13, 14, 11] }, progress: { label: "выполняется", statuses: [1, 0, 2, 3, 4] } },
-    paths: { inbox: "/workflow/task/v2/incoming-list-by-recipient", appeal: "/workflow/task/v3/inbox-appeal-list", sent: "/workflow/task/outbox-all-list" },
-  };
-  /* the bodies are written key by key in the order the site writes them */
-  function edoBody(section, lst, page, limit, mainOnly, style) {
-    const statuses = EDO.lists[lst].statuses.slice(), off = style === "offset" ? (page - 1) * limit : 0, pg = style === "offset" ? 1 : page;
-    if (section === "sent") return { limit, offset: off, page: pg, statuses, document_content: null, document_number: null, document_type_id: null, keyword: null, recipient_user_id: null, recipient_db_id: null,
-      task_due_date: null, task_sent_time: null, root_registration_number: null, doc_from_at: null, doc_to_at: null, done_from_at: null, done_to_at: null, registration_number: null, is_exact: null,
-      journal_id: null, chief_user_id: null, sender_db_name: null, from_due_date: null, to_due_date: null, rangeType: null, from_prev_years: false, internal_doc_type_ids: [], sender_db_id: null,
-      root_document_sender_number: null, doc_label_ids: [] };
-    if (section === "appeal") return { limit, page: pg, statuses, days_left: null, document_type_id: null, journal_id: null, task_document_content: null, root_document_registration_number: null,
-      root_document_sender_number: null, document_number: null, sender_db_name: null, signed_by: null, keyword: null, date_filter: null, from_at: null, to_at: null, child_status: null, is_exact: false,
-      is_main_recipient: false, with_due_date: false, without_due_date: false, last_recipient_added: false, is_parent_not_sent: false, exclude_pending: false, from_prev_years: false, offset: off };
-    return { limit, page: pg, statuses, days_left: null, document_type_id: null, internal_doc_type_ids: [], task_document_content: null, journal_id: null, root_document_registration_number: null,
-      root_document_sender_number: null, document_number: null, sender_db_name: null, signed_by: null, keyword: null, date_filter: null, from_at: null, to_at: null, sender_user_id: null, child_status: null,
-      label_ids: [], doc_label_ids: [], is_exact: false, is_main_recipient: !!mainOnly, with_due_date: false, without_due_date: false, last_recipient_added: false, is_parent_not_sent: false,
-      exclude_pending: false, from_prev_years: false, offset: off };
-  }
-  const edoDay = v => { const t = toMs(v); return t == null ? "" : new Date(t + 5 * 3600000).toISOString().slice(0, 10); };       // a date of the site is a day in Tashkent (UTC+5)
-  const edoStr = v => typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
-  const edoOrg = o => o && typeof o === "object" ? edoStr(o.name_uz || o.name_ru || o.name_uz_lat || o.short_name_uz || o.short_name_ru) : "";
-  const edoRef = (section, it) => section === "sent" ? String(it.task_id ?? "") : String(it.task_id ?? "") + "|" + String(it.recipient_id ?? "");
-  function edoRow(section, lst, it) {
-    let r;
-    if (section === "sent") {
-      const root = it.root_document || {}, doc = it.document || {}, rec = Array.isArray(it.recipients) ? it.recipients : [];
-      const nm = x => { const u = x.recipient_user_json || {}; return edoStr(u.short_name || u.full_name) || edoOrg(x.recipient_db_json); };
-      const mains = rec.filter(x => x.is_main).map(nm).filter(Boolean), all = rec.map(nm).filter(Boolean);
-      r = { number: edoStr(root.registration_number || doc.registration_number), doc_date: root.document_date || doc.document_date || "", doc_id: edoStr(root.document_number || doc.document_number), sender: "",
-        summary: edoStr(root.brief_content || doc.brief_content), main: mains, executors: all.length ? all : mains };
-    } else {
-      const doc = it.document || {}, root = it.root_document || {}, mains = (Array.isArray(it.main_recipients) ? it.main_recipients : []).map(m => edoStr(m && m.short_name)).filter(Boolean);
-      r = { number: edoStr(doc.registration_number), doc_date: doc.document_date || "", doc_id: edoStr(doc.document_number), sender: edoOrg(doc.sender_db_json) || edoOrg(root.sender_db_json), summary: "", main: mains, executors: mains };
-    }
-    const due = edoDay(pick(it, section === "sent" ? ["due_date"] : ["task_due_date_ms", "due_date"]));
-    return Object.assign(r, { ext_id: edoRef(section, it), content: edoStr(it.contents), due, status: lst === "overdue" ? "overdue" : due ? "progress" : "nodue" });
-  }
-  /* one whole list: page after page until the site's own count (the field `total` of every row) is reached. Whether the site pages by `page` or by `offset` is not assumed:
-     if the second page begins with the same task as the first, the other way is tried. */
-  async function edoReadList(client, section, lst, { limit = 50, mainOnly = true, sleep, pause = 350, onPage } = {}) {
-    const items = [], seen = new Set(); let total = null, style = "page", first = "";
-    for (let page = 1; page <= 400; page++) {
-      let rows = listOf(await client.call(EDO.paths[section], edoBody(section, lst, page, limit, mainOnly, style)));
-      if (page === 2 && rows.length && edoRef(section, rows[0]) === first) {
-        if (style === "offset") throw new Error("сайт не отдаёт вторую страницу списка");
-        style = "offset"; rows = listOf(await client.call(EDO.paths[section], edoBody(section, lst, page, limit, mainOnly, style)));
-        if (rows.length && edoRef(section, rows[0]) === first) throw new Error("сайт не отдаёт вторую страницу списка");
-      }
-      if (!rows.length) break;
-      if (page === 1) first = edoRef(section, rows[0]);
-      const t = Number(rows[0].total); if (Number.isFinite(t)) total = t;
-      let fresh = 0;
-      for (const it of rows) { const ref = edoRef(section, it); if (!ref || ref === "|" || seen.has(ref)) continue; seen.add(ref); fresh++; items.push(edoRow(section, lst, it)); }
-      if (onPage) onPage({ page, got: items.length, total });
-      if (!fresh || rows.length < limit || (total !== null && items.length >= total)) break;
-      if (sleep) await sleep(pause);
-    }
-    return { items, total: total === null ? items.length : total };
-  }
-  /* all six lists: each is sent to the platform when it is read completely; a list that failed is left as it was (a half-read list would take tasks off by mistake) */
-  async function runEdo({ server, client, onProgress, shouldStop, sleep, limit = 50, pause = 350, mainOnly = true }) {
-    const jobs = []; EDO.order.forEach(sec => Object.keys(EDO.lists).forEach(lst => jobs.push({ sec, lst })));
-    const out = { lists: [], errors: [], stopped: "" };
-    for (let i = 0; i < jobs.length; i++) {
-      if (shouldStop && shouldStop()) { out.stopped = "Остановлено вами"; break; }
-      const { sec, lst } = jobs[i], label = EDO.names[sec] + " · " + EDO.lists[lst].label;
-      if (onProgress) onProgress({ i, n: jobs.length, what: label, got: 0, total: null });
-      try {
-        let read = null;
-        for (let attempt = 0; attempt < 2; attempt++) {          // the list moves while it is read (a task is done): once more before giving up
-          read = await edoReadList(client, sec, lst, { limit, mainOnly, sleep, pause, onPage: p => { if (onProgress) onProgress({ i, n: jobs.length, what: label, got: p.got, total: p.total }); } });
-          if (read.items.length >= read.total) break;
-        }
-        if (read.items.length < read.total) throw new Error("прочитано " + read.items.length + " из " + read.total + ", список не передан");
-        const r = await server("POST", "/api/edo/ingest", { section: sec, list: lst, total: read.total, rows: read.items });
-        out.lists.push(Object.assign({ section: sec, list: lst, label, site: read.total }, r));
-      } catch (e) {
-        if (e instanceof SessionError || e instanceof RateError) { out.stopped = e.message; break; }
-        out.errors.push(label + ": " + (e.message || e));
-      }
-      if (sleep) await sleep(pause);
-    }
-    return out;
-  }
-  const edoSummary = r => (r.stopped ? r.stopped + "\n" : "") + r.lists.map(l => `${l.label}: на сайте ${l.site}, новых ${l.created}, обновлено ${l.updated}, ушло ${l.removed}`).join("\n")
-    + (r.errors.length ? "\nНе удалось: " + r.errors.join("; ") : "") + (r.lists.length ? "\nОткройте в платформе раздел EDO." : "");
-
-  const core = { edoBody, edoRow, edoReadList, runEdo, edoSummary, EDO, dateFields, deepFind, withRetry, orgOf, encode, decode, makeClient, runSync, finishRun, newRun, runExports, fetchExport, exportBody, diagnose, snapshotOf, itemCode, codePath, hasCode, shapeDeep, listOf, toMs, SessionError, RateError, TransientError, DEFAULT_BODY };
+  const core = { dateFields, deepFind, withRetry, orgOf, encode, decode, makeClient, runSync, finishRun, newRun, runExports, fetchExport, exportBody, diagnose, snapshotOf, itemCode, codePath, hasCode, shapeDeep, listOf, toMs, SessionError, RateError, TransientError, DEFAULT_BODY };
   if (typeof module !== "undefined" && module.exports) { module.exports = core; return; }
   if (typeof GM_xmlhttpRequest === "undefined" || typeof document === "undefined") return;
 
@@ -522,7 +427,6 @@
   const state = { id: "", year: new Date().getFullYear(), recipientDb: "", template: null };
   /* the organization of the person does not change between visits: it is remembered, so a run started on a page that has not asked for the list yet (a card, a freshly opened tab) still knows it */
   try { if (typeof GM_getValue === "function") state.recipientDb = String(GM_getValue("rdb", "") || ""); } catch (e) { /* only not remembered */ }
-  try { const sid = String(W.localStorage.getItem("session_id") || "").replace(/^"|"$/g, ""); if (sid && !state.id) state.id = sid; } catch (e) { /* the site's own requests will tell it */ }      // the session id of the site, if its own request has not passed yet
   const pageFetch = W.fetch.bind(W);   // the original, taken before the hook below
   const noteHeaders = h => {
     try {
@@ -538,7 +442,7 @@
       else if (body && typeof body.arrayBuffer === "function") body.arrayBuffer().then(b => handle(new Uint8Array(b))).catch(() => {});
     } catch (e) { /* ignore */ }
   };
-  const ours = url => /ijro\.uz\/api\//.test(String(url)) || /^\/api\//.test(String(url));      // the EDO section of the site calls its API by a relative address
+  const ours = url => /ijro\.uz\/api\//.test(String(url));
   const origFetch = W.fetch;
   W.fetch = function (input, init) {
     try { const url = typeof input === "string" ? input : input && input.url; if (ours(url)) { noteHeaders((init && init.headers) || (input && input.headers)); noteBody(url, init && init.body); } } catch (e) { /* ignore */ }
@@ -569,9 +473,7 @@
       onerror: () => reject(new Error("Нет связи с платформой")), ontimeout: () => reject(new Error("Платформа долго обрабатывает файл")) });
   });
   const client = () => makeClient({ pageFetch, getSession: () => state, apiBase: "https://adliya.ijro.uz/api", sleep });
-  const edoClient = () => makeClient({ pageFetch, getSession: () => state, apiBase: "https://edo.ijro.uz/api", sleep });
 
-  let edoMain = GM_getValue("edomain", "1") === "1";      // «Ижро учун»: only the tasks where the person is the main executor (the site's own switch, as it was when the Excel files were taken)
   let stop = false, running = false, resume = false, withExports = GM_getValue("exports", "0") === "1";      // by default the script only reads the stages: the base of tasks is loaded on the platform from Excel
   function panel() {
     const host = document.createElement("div");
@@ -586,9 +488,7 @@
       <div class="box" id="box"><b>Синхронизация с «Задачи»</b>
         <div class="log" id="hint">Читаю с сайта историю этапов (ответы Адлии, Кабинета, Счётной палаты) у задач из базы платформы и записываю её к ним. Какие задачи проверять, задают «Настройки» → «Импорт и синхронизация». Задачи и их статусы приходят из базы, которую вы загружаете на странице «Импорт». На ijro ничего не меняется.</div>
         <div class="bar"><i id="bar"></i></div><div class="log" id="log"></div>
-        <div class="row"><button class="pri" id="go">Синхронизировать</button><button id="stop" disabled>Стоп</button><button id="diag">Диагностика</button><button id="key">Ключ…</button><button id="exp">Скачивать списки: выкл</button><button id="close">Закрыть</button></div>
-        <div class="log"><b>Раздел EDO</b>: читает шесть списков (Ижро учун, Мурожаатлар, Юборилган × не выполнено / выполняется) и обновляет дашборд EDO в платформе.</div>
-        <div class="row"><button class="pri" id="edo">EDO: обновить списки</button><button id="edomain">Ижро учун: только основной</button></div></div>
+        <div class="row"><button class="pri" id="go">Синхронизировать</button><button id="stop" disabled>Стоп</button><button id="diag">Диагностика</button><button id="key">Ключ…</button><button id="exp">Скачивать списки: выкл</button><button id="close">Закрыть</button></div></div>
       <button class="fab" id="fab">⇄ Задачи</button>`;
     const $ = id => sh.getElementById(id), log = t => { $("log").textContent = t; };
     $("fab").onclick = () => $("box").classList.toggle("on"); $("close").onclick = () => $("box").classList.remove("on");
@@ -596,17 +496,6 @@
     const showExp = () => { $("exp").textContent = "Скачивать списки: " + (withExports ? "вкл" : "выкл"); };
     $("exp").onclick = () => { withExports = !withExports; GM_setValue("exports", withExports ? "1" : "0"); showExp(); log(withExports ? "Перед проверкой статусов скачаются выгрузки «Hisobot» (новые задачи, тексты, сроки)." : "Выгрузки отключены: только статусы известных задач."); };
     showExp();
-    const showMain = () => { $("edomain").textContent = "Ижро учун: " + (edoMain ? "только я основной исполнитель" : "все мои задачи"); };
-    $("edomain").onclick = () => { edoMain = !edoMain; GM_setValue("edomain", edoMain ? "1" : "0"); showMain(); log(edoMain ? "«Ижро учун»: только задачи, где вы основной исполнитель (как фильтр сайта)." : "«Ижро учун»: все задачи, где вы исполнитель."); };
-    showMain();
-    $("edo").onclick = async () => {
-      if (running) return; running = true; stop = false; $("go").disabled = true; $("edo").disabled = true; $("stop").disabled = false; $("bar").style.width = "0"; log("Читаю списки EDO…");
-      try {
-        const r = await runEdo({ server, client: edoClient(), sleep, shouldStop: () => stop, mainOnly: edoMain, onProgress: p => { $("bar").style.width = Math.round(100 * p.i / p.n) + "%"; log(`Список ${p.i + 1} из ${p.n}: ${p.what}${p.total != null ? " — " + p.got + " из " + p.total : "…"}`); } });
-        $("bar").style.width = "100%"; log(edoSummary(r));
-      } catch (e) { log("Ошибка: " + e.message); }
-      running = false; $("go").disabled = false; $("edo").disabled = false; $("stop").disabled = true;
-    };
     $("stop").onclick = () => { stop = true; };
     $("diag").onclick = async () => {
       if (running) return; running = true; log("Диагностика…");

@@ -1,6 +1,6 @@
 // The EDO part of the browser collector: the questions asked to the site, the way a list is read page by page, the rows handed to the platform.
 // Pure (no network): the site is a fake client. Run: node tests/edo-sync.test.js
-const core = require("../app/static/ijro-sync.user.js");
+const core = require("../app/static/edo-sync.user.js");
 let fails = 0; const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) fails++; };
 const b64 = u8 => Buffer.from(u8).toString("base64");
 
