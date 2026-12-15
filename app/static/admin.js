@@ -31,7 +31,7 @@ routes.users = async function (page) {
       <div class="hd">${avatar(u.id, u.name, "lg")}<div style="min-width:0"><b>${esc(u.name)}</b><small>${esc(u.login)} · <span class="chip ${u.role === "admin" ? "progress" : u.role === "specialist" ? "info" : ""}" style="padding:1px 8px">${u.role === "admin" ? "Администратор" : u.role === "specialist" ? "Специалист" : "Пользователь"}</span>${u.active ? "" : " · отключён"}</small></div></div>
       <div class="badges">${badges(u)}</div>
       <div class="st"><span><b class="num">${u.open}</b>в работе</span><span><b class="num">${u.tasks}</b>всего задач</span></div>
-      <div class="acts"><button class="btn sm" data-a="edit">Изменить</button><button class="btn sm" data-a="pw">${icon("key")}Выдать пароль</button>${u.tasks ? `<button class="btn sm" data-a="tasks">Задачи</button>` : ""}</div></div>`).join("");
+      <div class="acts"><button class="btn sm" data-a="edit">Изменить</button><button class="btn sm" data-a="photo">${icon("upload")}Фото</button><button class="btn sm" data-a="pw">${icon("key")}Выдать пароль</button>${u.tasks ? `<button class="btn sm" data-a="tasks">Задачи</button>` : ""}</div></div>`).join("");
   };
   paint();
   const reload = async () => { const r = await api("/api/users"); items = r.items; units = r.units; Z.meta = null; paint(); };
@@ -54,6 +54,7 @@ routes.users = async function (page) {
     const b = e.target.closest("[data-a]"); if (!b) return;
     const u = items.find(x => x.id === +b.closest(".ucard").dataset.id);
     if (b.dataset.a === "tasks") return go("tasks", { assignee: u.id });
+    if (b.dataset.a === "photo") return photoDialog(u, async () => { await reload(); });
     if (b.dataset.a === "pw") {
       const r = await formDialog({ title: "Пароль для " + u.name, text: "Оставьте поле пустым, чтобы система придумала пароль сама. Старые входы пользователя будут завершены.", ok: "Выдать",
         fields: [{ name: "password", label: "Свой пароль (необязательно)", hint: "Не короче 8 символов" }],
@@ -72,6 +73,55 @@ routes.users = async function (page) {
     if (r) { toast("Сохранено"); reload(); }
   };
 };
+/* the photo of a person: the picture is moved and zoomed in a round frame, a square of it is cut and made small right here (the server gets a ready JPEG of a few tens of KB) */
+function photoDialog(u, done) {
+  const S = 240, OUT = 360;
+  const box = layer("modal", `<h2 style="margin:0">Фото сотрудника</h2><p class="hint" data-notr style="margin:4px 0 14px">${esc(u.name)}</p>
+    <div class="ph-edit"><div class="ph-stage"><canvas id="ph-cv" width="${S}" height="${S}" class="ph-canvas"></canvas><span class="ph-empty" id="ph-empty">${avatar(u.id, u.name, "lg")}</span></div>
+      <div class="ph-side"><label class="btn"><input type="file" id="ph-file" accept="image/jpeg,image/png,image/webp" hidden>${icon("upload")}Выбрать фото</label>
+        <label class="ph-zoom" id="ph-zw" hidden><span>Масштаб</span><input type="range" id="ph-zoom" min="1" max="3" step="0.01" value="1"></label>
+        <p class="hint" id="ph-hint">Выберите снимок. Потом перетащите его мышью или пальцем, чтобы лицо было в центре круга.</p></div></div>
+    <div class="acts"><button class="btn pri" id="ph-save" disabled>Сохранить</button>${photoV(u.id) ? '<button class="btn" id="ph-del">Удалить фото</button>' : ""}<button class="btn" id="ph-x">Отмена</button></div>`);
+  const cv = $("#ph-cv", box), g = cv.getContext("2d");
+  let img = null, zoom = 1, ox = 0, oy = 0, drag = null;
+  cv.hidden = true;
+  const base = () => Math.max(S / img.naturalWidth, S / img.naturalHeight);
+  const place = k => {            // the top left corner of the picture for the frame of size k, kept so that the frame is always full
+    const sc = base() * zoom * k, w = img.naturalWidth * sc, h = img.naturalHeight * sc, F = S * k;
+    const mx = (w - F) / 2, my = (h - F) / 2;
+    return { sc, x: -mx + Math.max(-mx, Math.min(mx, ox * k)), y: -my + Math.max(-my, Math.min(my, oy * k)), w, h };
+  };
+  const draw = () => { if (!img) return; const q = place(1); g.clearRect(0, 0, S, S); g.drawImage(img, q.x, q.y, q.w, q.h); };
+  $("#ph-file", box).onchange = e => {
+    const f = e.target.files[0]; if (!f) return;
+    const rd = new FileReader();           // a data: address (the page may show those; a blob: address it may not)
+    rd.onerror = () => toast("Этот файл не открывается как картинка", "error");
+    rd.onload = () => {
+      const im = new Image();
+      im.onload = () => { img = im; zoom = 1; ox = oy = 0; $("#ph-zoom", box).value = 1; cv.hidden = false; $("#ph-empty", box).hidden = true; $("#ph-zw", box).hidden = false; $("#ph-save", box).disabled = false; draw(); };
+      im.onerror = () => toast("Этот файл не открывается как картинка", "error");
+      im.src = rd.result;
+    };
+    rd.readAsDataURL(f);
+  };
+  $("#ph-zoom", box).oninput = e => { zoom = +e.target.value; draw(); };
+  cv.onpointerdown = e => { if (!img) return; drag = { x: e.clientX, y: e.clientY, ox, oy }; cv.setPointerCapture(e.pointerId); cv.classList.add("grab"); };
+  cv.onpointermove = e => { if (!drag) return; ox = drag.ox + (e.clientX - drag.x); oy = drag.oy + (e.clientY - drag.y); draw(); };
+  cv.onpointerup = cv.onpointercancel = () => { drag = null; cv.classList.remove("grab"); };
+  cv.onwheel = e => { if (!img) return; e.preventDefault(); zoom = Math.max(1, Math.min(3, zoom - e.deltaY / 600)); $("#ph-zoom", box).value = zoom; draw(); };
+  $("#ph-x", box).onclick = () => box.close();
+  $("#ph-save", box).onclick = async () => {
+    if (!img) return;
+    const out = document.createElement("canvas"); out.width = out.height = OUT; const o = out.getContext("2d"), q = place(OUT / S);
+    o.fillStyle = "#fff"; o.fillRect(0, 0, OUT, OUT); o.drawImage(img, q.x, q.y, q.w, q.h);
+    const blob = await new Promise(r => out.toBlob(r, "image/jpeg", 0.88));
+    const f = new FormData(); f.append("file", blob, "photo.jpg");
+    try { const r = await api(`/api/users/${u.id}/photo`, { method: "POST", form: f }); Z.photos[u.id] = r.photo_v; refreshMe(u); box.close(); toast("Фото сохранено"); done(); } catch (er) { toast(er.message, "error"); }
+  };
+  const del = $("#ph-del", box);
+  if (del) del.onclick = async () => { try { await api(`/api/users/${u.id}/photo`, { method: "DELETE" }); delete Z.photos[u.id]; refreshMe(u); box.close(); toast("Фото удалено"); done(); } catch (er) { toast(er.message, "error"); } };
+}
+const refreshMe = u => { const m = $("#me-av"); if (m && Z.me && Z.me.id === u.id) m.outerHTML = avatar(u.id, u.name, "").replace("<span", '<span id="me-av"'); };      // the avatar in the header, if it is the own photo
 routes.users.title = "Пользователи";
 
 routes.import = async function (page) {

@@ -100,7 +100,9 @@ async def guard(request: Request, call_next):
                 auth.CURRENT.reset(token)
         for k, v in SECURITY_HEADERS.items():
             resp.headers.setdefault(k, v)
-        if path.startswith("/api/"):
+        if path.startswith("/api/photo/") and resp.status_code == 200:
+            pass                                                     # the picture of a person keeps its own header: private, for a day (the address carries the version)
+        elif path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
         elif path.startswith("/static/"):
             resp.headers["Cache-Control"] = "no-cache"
@@ -231,11 +233,20 @@ def need_tasks(request: Request) -> str:
     return scope
 
 
+def photo_versions() -> dict:
+    """{user id: version of the photo} of everybody who has one: the avatars of the pages are drawn from it."""
+    c = connect()
+    try:
+        return {r["id"]: r["photo_v"] for r in c.execute("SELECT id, photo_v FROM users WHERE photo_v > 0")}
+    finally:
+        c.close()
+
+
 @app.get("/api/me")
 def api_me(request: Request):
     u = me(request)
     return {"id": u["id"], "login": u["login"], "name": u["name"], "short": auth.short_name(u["name"]), "role": u["role"],
-            "role_label": auth.ROLES[u["role"]], "tasks": task_scope(u), "statuses": STATUSES, "buckets": tasks.BUCKETS}
+            "role_label": auth.ROLES[u["role"]], "tasks": task_scope(u), "statuses": STATUSES, "buckets": tasks.BUCKETS, "photos": photo_versions()}
 
 
 @app.get("/api/dashboard")
@@ -631,10 +642,11 @@ def user_row(r) -> dict:
     return {"id": r["id"], "login": r["login"], "name": r["name"], "short": auth.short_name(r["name"]), "role": r["role"],
             "active": bool(r["active"]), "excel_name": r["excel_name"], "tasks": r["n"], "open": r["o"],
             "unit_id": r["unit_id"], "unit": r["unit_name"] or "", "pw_set": bool(r["pw_set"]),
-            "tg_linked": bool(r["tg_chat_id"]), "tg_username": r["tg_username"], "remind": bool(r["remind"]), "org_id": r["org_id"]}
+            "tg_linked": bool(r["tg_chat_id"]), "tg_username": r["tg_username"], "remind": bool(r["remind"]), "org_id": r["org_id"], "photo_v": r["photo_v"]}
 
 
-USERS_SQL = """SELECT u.*, (SELECT name FROM units WHERE id=u.unit_id) unit_name, (SELECT COUNT(*) FROM tasks WHERE assignee_id=u.id AND status != 'gone') n,
+USERS_SQL = """SELECT u.id, u.login, u.name, u.role, u.active, u.excel_name, u.unit_id, u.pw_set, u.tg_chat_id, u.tg_username, u.remind, u.org_id, u.photo_v,       -- not u.*: the pictures stay out of the list
+               (SELECT name FROM units WHERE id=u.unit_id) unit_name, (SELECT COUNT(*) FROM tasks WHERE assignee_id=u.id AND status != 'gone') n,
                (SELECT COUNT(*) FROM tasks WHERE assignee_id=u.id AND status IN ('todo','progress')) o FROM users u"""
 
 
@@ -722,6 +734,58 @@ async def api_user_update(request: Request, uid: int):
         linked = relink(c, uid, name, excel)
         audit(c, "user.update", "user", uid, {"role": role, "active": bool(active), "unit_id": unit})
     return {"ok": True, "linked_tasks": linked}
+
+
+MAX_PHOTO = 600 * 1024
+
+
+def photo_type(b: bytes) -> str:
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+@app.post("/api/users/{uid}/photo")
+async def api_user_photo_put(uid: int, file: UploadFile = File(...)):
+    """The photo of a person (the browser cuts a square and makes it small before sending). Administrator."""
+    data = await file.read(MAX_PHOTO + 1)
+    if len(data) > MAX_PHOTO:
+        bad("Фото слишком большое (не больше 600 КБ)", 413)
+    if not photo_type(data):
+        bad("Нужен снимок в формате JPG, PNG или WebP")
+    with tx() as c:
+        if not c.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
+            bad("Пользователь не найден", 404)
+        c.execute("UPDATE users SET photo=?, photo_v=photo_v+1 WHERE id=?", (data, uid))
+        v = c.execute("SELECT photo_v FROM users WHERE id=?", (uid,)).fetchone()["photo_v"]
+        audit(c, "user.photo", "user", uid, {"bytes": len(data)})
+    return {"photo_v": v}
+
+
+@app.delete("/api/users/{uid}/photo")
+def api_user_photo_delete(uid: int):
+    with tx() as c:
+        if not c.execute("UPDATE users SET photo=NULL, photo_v=0 WHERE id=?", (uid,)).rowcount:
+            bad("Пользователь не найден", 404)
+        audit(c, "user.photo_delete", "user", uid, {})
+    return {"photo_v": 0}
+
+
+@app.get("/api/photo/{uid}")
+def api_photo(uid: int, v: int = 0):
+    """The picture of a person for the avatars: any signed-in user (the address carries the version, so the browser keeps it for a day)."""
+    c = connect()
+    try:
+        r = c.execute("SELECT photo, photo_v FROM users WHERE id=? AND photo_v > 0", (uid,)).fetchone()
+    finally:
+        c.close()
+    if not r or not r["photo"]:
+        bad("Фото нет", 404)
+    return Response(bytes(r["photo"]), media_type=photo_type(bytes(r["photo"])) or "image/jpeg", headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 
 @app.post("/api/users/{uid}/password")

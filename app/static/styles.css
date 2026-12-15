@@ -732,3 +732,14 @@ table.dbt{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;
 .edo-more[open] summary{color:var(--text-3)}
 @media (max-width:640px){.edo-view{margin-left:0}.edo-grid{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.edo-card{transition:none}.edo-card:hover{transform:none}}
+/* the photo of a person: in the avatars, in the cards of the EDO dashboard and in the dialog of the page Users */
+.av.ph{background:none;overflow:hidden}.av.ph img{display:block;width:100%;height:100%;object-fit:cover}
+.edo-av.ph{background:none;overflow:hidden;padding:0}.edo-av.ph img{display:block;width:100%;height:100%;object-fit:cover;border-radius:50%}
+.ph-edit{display:flex;gap:20px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.ph-stage{position:relative;width:240px;height:240px;flex:none}
+.ph-canvas{display:block;width:240px;height:240px;border-radius:50%;background:var(--surface-2);cursor:grab;touch-action:none;box-shadow:0 0 0 4px var(--surface),0 0 0 6px var(--line-2)}.ph-canvas.grab{cursor:grabbing}
+.ph-empty{position:absolute;inset:0;display:grid;place-items:center;border-radius:50%;background:var(--surface-2);box-shadow:0 0 0 4px var(--surface),0 0 0 6px var(--line-2)}.ph-empty .av{width:96px;height:96px;border-radius:50%;font-size:34px}
+.ph-empty[hidden],.ph-canvas[hidden]{display:none}
+.ph-side{display:grid;gap:12px;max-width:260px}.ph-zoom{display:grid;gap:4px;font-size:12px;color:var(--text-3)}.ph-zoom input{width:100%}
+@media (max-width:520px){.ph-stage{margin:0 auto}}
+

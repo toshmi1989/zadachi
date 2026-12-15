@@ -78,8 +78,10 @@ function daysText(days, status) {
 const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
 function initials(name) { const p = String(name || "?").split(/\s+/); return ((p[0] || "?")[0] + (p[1] ? p[1][0] : "")).toUpperCase(); }
 function hue(id) { return (Number(id) * 47 + 210) % 360; }
+const photoV = id => (typeof Z !== "undefined" && Z.photos && Z.photos[id]) || 0;                 // the version of the photo of a person, 0: none
 function avatar(id, name, cls) {
   if (!id) return `<span class="av ${cls || ""}" style="background:var(--c-nodate)">?</span>`;
+  if (photoV(id)) return `<span class="av ${cls || ""} ph"><img src="/api/photo/${Number(id)}?v=${photoV(id)}" alt="" loading="lazy" decoding="async"></span>`;
   return `<span class="av ${cls || ""}" style="background:hsl(${hue(id)} 55% 48%)">${esc(initials(name))}</span>`;
 }
 const KEYS = ["overdue", "week", "month", "later", "nodate", "done", "info"];

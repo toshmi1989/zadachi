@@ -133,7 +133,7 @@ async function edoDash(box, params) {
     const badge = rest ? `<span class="edo-badge l${lvl}">${c.o ? `${c.o} <span>просрочено</span>` : "<span>без просрочек</span>"}</span>`
       : `<span class="edo-badge l${lvl}">${c.o ? `${c.o} <span>просрочено</span> · ${Math.round(100 * share)}%` : "<span>без просрочек</span>"}</span>`;
     return `<article class="edo-card l${lvl}${rest ? " rest" : ""}" data-who="${esc(who)}" style="--h:${hue}">
-      <div class="edo-ch"><span class="edo-ring" style="--a:${deg[0].toFixed(1)}deg;--b:${deg[1].toFixed(1)}deg" aria-hidden="true"><span class="edo-av">${rest ? "∑" : esc(initials(r.name))}</span></span>
+      <div class="edo-ch"><span class="edo-ring" style="--a:${deg[0].toFixed(1)}deg;--b:${deg[1].toFixed(1)}deg" aria-hidden="true">${r.photo ? `<span class="edo-av ph"><img src="${esc(r.photo)}" alt="" loading="lazy" decoding="async"></span>` : `<span class="edo-av">${rest ? "∑" : esc(initials(r.name))}</span>`}</span>
         <div class="edo-who"><b${rest ? "" : " data-notr"} title="${esc(rest ? "" : r.name)}">${esc(who)}</b><small${rest || !dept ? "" : " data-notr"}>${rest ? (R_people(r) ? `<span>исполнителей:</span> ${R_people(r)}` : "<span>без основного исполнителя</span>") : esc(dept || "")}</small></div></div>
       <div class="edo-big"><button type="button" class="edo-tot" ${attrs({ ...a, st: st.status })} data-tip="${esc(who)}: открыть список">${v}</button><span>задач</span>${badge}</div>
       ${stack}<div class="edo-tiles edo-chips">${tiles}</div>

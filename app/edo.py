@@ -172,6 +172,32 @@ class Staff:
         return ids[0] if ids and len(ids) == 1 and not k[2] else None
 
 
+def photo_index(c):
+    """A function «name of the employee -> address of the photo»: the photos are loaded on the page Users of the platform; the employee is found there by the surname and the initials
+    (read only: this module does not change the users)."""
+    exact, loose = {}, {}
+    for r in c.execute("SELECT id, name, excel_name, photo_v FROM users WHERE photo_v > 0"):
+        for nm in (r["name"], r["excel_name"]):
+            k = name_key(nm or "")
+            if k:
+                exact.setdefault(k, r)
+                loose.setdefault((k[0], k[1]), {})[r["id"]] = (r, k[2])
+
+    def find(name: str) -> str:
+        k = name_key(name)
+        if not k:
+            return ""
+        r = exact.get(k)
+        if r is None:
+            cand = loose.get((k[0], k[1]), {})
+            if len(cand) == 1:                       # one person with this surname and first initial; a patronymic that is missing on one side does not forbid
+                r0, k2 = next(iter(cand.values()))
+                if not k[2] or not k2:
+                    r = r0
+        return f"/api/photo/{r['id']}?v={r['photo_v']}" if r is not None else ""
+    return find
+
+
 # ---------------------------------------------------------------- reading a file
 
 HEAD = {"num": "кириш рақами ва санаси", "doc": "ҳужжат рақами", "sender": "юборувчи", "summary": "ҳужжатнинг қисқача мазмуни", "applicant": "мурожаатчи исми",
@@ -396,6 +422,7 @@ def matrix(c, section: str) -> dict:
         p = person.setdefault(key, {"cells": {}, "sum": _new()})
         _tally(p["cells"].setdefault(b, _new()), r["status"])
         _tally(p["sum"], r["status"])
+    photos = photo_index(c)
     used = [code for code in types if code in by_type] + ([OTHER] if OTHER in by_type else [])
     groups, order = [], []
     for p in staff.people:
@@ -404,7 +431,7 @@ def matrix(c, section: str) -> dict:
             groups.append({"name": p["grp"], "rows": []})
         g = groups[order.index(p["grp"])]
         d = person.get(f"p{p['id']}", {"cells": {}, "sum": _new()})
-        g["rows"].append({"key": f"p{p['id']}", "name": p["name"], "cells": d["cells"], "sum": d["sum"]})
+        g["rows"].append({"key": f"p{p['id']}", "name": p["name"], "cells": d["cells"], "sum": d["sum"], "photo": photos(p["name"])})
     rest = person.get("x")                                  # everybody who is not in our structure: one line, not a long list of names
     last = {lst: (c.execute("SELECT MAX(loaded_at) m, COUNT(*) n FROM edo_tasks WHERE section=? AND list=?", (section, lst)).fetchone()) for lst in LISTS}
     return {"section": section, "totals": totals, "types": [{"code": k, "name": types.get(k, "Прочие")} for k in used], "by_type": by_type, "groups": groups,

@@ -273,6 +273,8 @@ DEFAULT_SETTINGS = {
     "ijro_card_tpl": "",          # address of a task card on edo.ijro.uz: {section_path} and {id} are substituted
 }
 MIGRATIONS = [
+    "ALTER TABLE users ADD COLUMN photo BLOB",                                  # the photo of the person (a square JPEG/PNG/WEBP, a few tens of KB), shown instead of the initials
+    "ALTER TABLE users ADD COLUMN photo_v INTEGER NOT NULL DEFAULT 0",          # 0: no photo; grows with every new photo (the address of the picture carries it: the browser reloads it)
     "ALTER TABLE sync_keys ADD COLUMN scope TEXT NOT NULL DEFAULT 'tasks'",       # 'tasks' (the collector of the tasks) or 'edo' (the script of the EDO section): a key opens its own side only
     "ALTER TABLE tasks ADD COLUMN close_src TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE tasks ADD COLUMN close_note TEXT NOT NULL DEFAULT ''",
