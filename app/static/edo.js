@@ -87,7 +87,7 @@ async function edoDash(box, params) {
     }
     $("#e-help", box).innerHTML = "Задача относится к сотруднику из колонки «Асосий ижрочи» файла. Основные исполнители не из нашей структуры собраны в одну строку внизу. Тип документа берётся из кода после номера (05 — Vazirlik va idoralar). Нажмите на число: откроется список именно этих задач.";
     if (cardsOn) {
-      $("#e-help", box).innerHTML = "Карточка — один сотрудник: сколько у него задач, как они распределены по статусам и какие типы документов преобладают. Нажмите на число или на тип: откроется список именно этих задач. Полоска слева показывает долю просроченных: зелёная — просрочек нет, жёлтая — есть, красная — 30% и больше.";
+      $("#e-help", box).innerHTML = "Карточка — один сотрудник: сколько у него задач, как они распределены по статусам и какие типы документов преобладают. Нажмите на число или на тип: откроется список именно этих задач. Кольцо вокруг аватарки — доли статусов: красное — просрочено, синее — в работе, серое — без срока. Полоска слева показывает риск: зелёная — просрочек нет, жёлтая — есть, красная — 30% и больше.";
       note(drawCards()); return;
     }
     const cols = M.types;
@@ -123,7 +123,8 @@ async function edoDash(box, params) {
     const c = r.sum, v = pick(c, st.status), share = c.t ? c.o / c.t : 0, lvl = !c.o ? 0 : share >= 0.3 ? 2 : 1;
     const who = rest ? "Остальные исполнители" : edoName(r.name), a = { p: rest ? "x" : r.key };
     const stack = st.status ? "" : `<span class="edo-stack" aria-hidden="true">${[[c.o, "no"], [c.p, "pg"], [c.n, "nd"]].filter(x => x[0] > 0).map(x => `<i class="${x[1]}" style="width:${(100 * x[0] / c.t).toFixed(2)}%"></i>`).join("")}</span>`;
-    const chips = (st.status ? [st.status] : ["overdue", "progress", "nodue"]).filter(s => pick(c, s)).map(s => `<button type="button" class="n ${EDO_ST[s][1]}" ${attrs({ ...a, st: s })} data-tip="${esc(who)}: ${esc(EDO_ST[s][0].toLowerCase())} ${pick(c, s)}">${pick(c, s)} <span>${EDO_ST[s][0].toLowerCase()}</span></button>`).join("");
+    const tiles = (st.status ? [st.status] : ["overdue", "progress", "nodue"]).filter(s => pick(c, s)).map(s => `<button type="button" class="n ${EDO_ST[s][1]}" ${attrs({ ...a, st: s })} data-tip="${esc(who)}: ${esc(EDO_ST[s][0].toLowerCase())} ${pick(c, s)}"><b>${pick(c, s)}</b><span>${EDO_ST[s][0].toLowerCase()}</span><em>${c.t ? Math.round(100 * pick(c, s) / c.t) : 0}%</em></button>`).join("");
+    const deg = c.t ? [360 * c.o / c.t, 360 * (c.o + c.p) / c.t] : [0, 0], hue = rest ? 215 : hueOf(r.name);
     const types = Object.entries(r.cells || {}).map(([code, cc]) => [code, cc, pick(cc, st.status)]).filter(x => x[2]).sort((x, y) => y[2] - x[2]);
     const max = types.length ? types[0][1].t : 1;
     const row = ([code, cc, n]) => `<li><button type="button" class="edo-ty" ${attrs({ ...a, t: code, st: st.status })} data-tip="${esc(who)} · ${esc(typeName(code))}"><span class="tn"${code === "~" ? "" : " data-notr"}>${esc(typeName(code))}</span><span class="tc">${n}</span>
@@ -131,12 +132,12 @@ async function edoDash(box, params) {
     const top = types.slice(0, 4), more = types.slice(4);
     const badge = rest ? `<span class="edo-badge l${lvl}">${c.o ? `${c.o} <span>просрочено</span>` : "<span>без просрочек</span>"}</span>`
       : `<span class="edo-badge l${lvl}">${c.o ? `${c.o} <span>просрочено</span> · ${Math.round(100 * share)}%` : "<span>без просрочек</span>"}</span>`;
-    return `<article class="edo-card l${lvl}${rest ? " rest" : ""}" data-who="${esc(who)}">
-      <div class="edo-ch"><span class="edo-av" style="--h:${rest ? 215 : hueOf(r.name)}" aria-hidden="true">${rest ? "∑" : esc(initials(r.name))}</span>
+    return `<article class="edo-card l${lvl}${rest ? " rest" : ""}" data-who="${esc(who)}" style="--h:${hue}">
+      <div class="edo-ch"><span class="edo-ring" style="--a:${deg[0].toFixed(1)}deg;--b:${deg[1].toFixed(1)}deg" aria-hidden="true"><span class="edo-av">${rest ? "∑" : esc(initials(r.name))}</span></span>
         <div class="edo-who"><b${rest ? "" : " data-notr"} title="${esc(rest ? "" : r.name)}">${esc(who)}</b><small${rest || !dept ? "" : " data-notr"}>${rest ? (R_people(r) ? `<span>исполнителей:</span> ${R_people(r)}` : "<span>без основного исполнителя</span>") : esc(dept || "")}</small></div></div>
       <div class="edo-big"><button type="button" class="edo-tot" ${attrs({ ...a, st: st.status })} data-tip="${esc(who)}: открыть список">${v}</button><span>задач</span>${badge}</div>
-      ${stack}<span class="cnt edo-chips">${chips}</span>
-      ${types.length ? `<ul class="edo-types">${top.map(row).join("")}${more.length ? `<li class="edo-more"><details><summary><span>Ещё типов:</span> <b>${more.length}</b></summary><ul>${more.map(row).join("")}</ul></details></li>` : ""}</ul>` : ""}
+      ${stack}<div class="edo-tiles edo-chips">${tiles}</div>
+      ${types.length ? `<div class="edo-th">Типы документов</div><ul class="edo-types">${top.map(row).join("")}${more.length ? `<li class="edo-more"><details><summary><span>Ещё типов:</span> <b>${more.length}</b></summary><ul>${more.map(row).join("")}</ul></details></li>` : ""}</ul>` : ""}
     </article>`;
   }
   const R_people = r => r && r.people ? r.people : 0;

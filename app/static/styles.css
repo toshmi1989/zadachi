@@ -695,31 +695,39 @@ table.dbt{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;
 .edo-strip>span>b{font-size:20px;font-weight:700;color:var(--text);margin-right:2px;vertical-align:-1px}.edo-strip>span>b.noc{color:var(--no)}.edo-strip>span>b.okc{color:var(--ok)}
 .edo-hot{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.edo-hot .n{cursor:pointer;font-size:12px}
 .edo-gh{display:flex;align-items:center;gap:8px;margin:22px 0 10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--text-2)}.edo-gh small{color:var(--text-3);font-weight:600}
-.edo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(285px,1fr));gap:14px}
-.edo-card{--lvl:var(--c-done);position:relative;display:flex;flex-direction:column;gap:10px;padding:14px 16px 13px 18px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-1);transition:box-shadow var(--dur) var(--ease),transform var(--dur) var(--ease)}
+.edo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:16px}
+.edo-card{--lvl:var(--c-done);--tint:color-mix(in srgb,hsl(var(--h) 70% 52%) 11%,var(--surface));position:relative;display:flex;flex-direction:column;gap:12px;padding:18px 18px 15px 20px;background:linear-gradient(180deg,var(--tint),var(--surface) 150px);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow-1);transition:box-shadow var(--dur) var(--ease),transform var(--dur) var(--ease)}
 .edo-card::before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:4px;border-radius:0 4px 4px 0;background:var(--lvl)}
 .edo-card:hover{box-shadow:var(--shadow-2);transform:translateY(-2px)}
 .edo-card.l1{--lvl:var(--c-week)}.edo-card.l2{--lvl:var(--c-overdue)}
-.edo-card.rest{border-style:dashed;background:var(--surface-2)}
-.edo-ch{display:flex;gap:11px;align-items:center;min-width:0}
-.edo-av{flex:none;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:700;letter-spacing:.02em;color:#fff;background:linear-gradient(135deg,hsl(var(--h) 62% 52%),hsl(calc(var(--h) + 28) 58% 42%))}
-.edo-who{min-width:0}.edo-who b{display:block;font-size:14.5px;line-height:1.25;font-weight:650;overflow-wrap:anywhere}.edo-who small{display:block;margin-top:2px;font-size:11.5px;color:var(--text-3);line-height:1.3}
+.edo-card.rest{border-style:dashed;--tint:var(--surface-2);background:var(--surface-2)}
+.edo-ch{display:flex;gap:16px;align-items:center;min-width:0}
+.edo-ring{flex:none;width:92px;height:92px;padding:6px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--c-overdue) 0 var(--a),var(--c-month) var(--a) var(--b),var(--c-later) var(--b) 360deg);box-shadow:0 6px 16px -8px color-mix(in srgb,hsl(var(--h) 60% 40%) 60%,transparent)}
+.edo-av{width:100%;height:100%;box-sizing:border-box;border:4px solid var(--tint);border-radius:50%;display:grid;place-items:center;font-size:27px;font-weight:700;letter-spacing:.02em;color:#fff;background:linear-gradient(135deg,hsl(var(--h) 62% 52%),hsl(calc(var(--h) + 28) 58% 40%))}
+.edo-who{min-width:0}.edo-who b{display:block;font-size:17px;line-height:1.25;font-weight:680;letter-spacing:-.005em;overflow-wrap:anywhere}.edo-who small{display:block;margin-top:4px;font-size:12.5px;color:var(--text-2);line-height:1.35}
 .edo-big{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
-.edo-card button.edo-tot{border:0;background:none;padding:0;font:inherit;font-size:34px;line-height:1;font-weight:700;color:var(--text);cursor:pointer;letter-spacing:-.02em}
+.edo-card button.edo-tot{border:0;background:none;padding:0;font:inherit;font-size:40px;line-height:1;font-weight:700;color:var(--text);cursor:pointer;letter-spacing:-.03em}
 .edo-card button.edo-tot:hover{color:var(--brand)}
 .edo-big>span:not(.edo-badge){font-size:12.5px;color:var(--text-3)}
 .edo-badge{margin-left:auto;align-self:center;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:650;white-space:nowrap;color:var(--ok);background:color-mix(in srgb,var(--c-done) 14%,var(--surface))}
 .edo-badge.l1{color:color-mix(in srgb,var(--c-week) 65%,var(--text));background:color-mix(in srgb,var(--c-week) 17%,var(--surface))}
 .edo-badge.l2{color:var(--no);background:color-mix(in srgb,var(--c-overdue) 14%,var(--surface))}
-.edo-stack{display:flex;height:8px;gap:2px;border-radius:6px;overflow:hidden;background:var(--surface-2)}.edo-stack i{display:block;height:100%;min-width:3px}
+.edo-stack{display:flex;justify-content:flex-start;height:10px;gap:2px;border-radius:6px;overflow:hidden;background:var(--surface-2)}.edo-stack i{display:block;height:100%;min-width:3px}
 .edo-stack i.no{background:var(--c-overdue)}.edo-stack i.pg{background:var(--c-month)}.edo-stack i.nd{background:var(--c-later)}
-.edo-stack.mini{height:5px;grid-column:1/-1}
-.edo-chips{display:flex;flex-wrap:wrap;gap:5px}.edo-chips .n{font-size:12px;padding:2px 8px;cursor:pointer}.edo-chips .n span{color:var(--text-3);font-weight:500;margin-left:2px}
-.edo-types{list-style:none;margin:2px 0 0;padding:8px 0 0;border-top:1px dashed var(--line-2);display:grid;gap:3px}
+.edo-stack.mini{height:6px;grid-column:1/-1;background:var(--surface-2)}
+.edo-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:8px}
+.edo-card .edo-tiles button.n{position:relative;display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:0 4px;padding:9px 10px 8px;border-radius:10px;border:1px solid var(--line);box-shadow:inset 0 3px 0 var(--tc);background:var(--surface);text-align:left;cursor:pointer;font:inherit;transition:transform var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+.edo-card .edo-tiles button.n:hover{transform:translateY(-1px);box-shadow:inset 0 3px 0 var(--tc),var(--shadow-1);background:var(--surface)}
+.edo-tiles .n.no{--tc:var(--c-overdue)}.edo-tiles .n.pg{--tc:var(--c-month)}.edo-tiles .n.nd{--tc:var(--c-later)}
+.edo-tiles .n b{font-size:21px;line-height:1.1;font-weight:700;color:var(--text)}.edo-tiles .n.no b{color:var(--c-overdue)}
+.edo-tiles .n em{grid-column:2;grid-row:1;font-style:normal;font-size:11.5px;font-weight:650;color:var(--text-3)}
+.edo-tiles .n span{grid-column:1/-1;margin-top:2px;font-size:11.5px;font-weight:500;color:var(--text-3)}
+.edo-th{margin:2px 0 -4px;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--text-3)}
+.edo-types{list-style:none;margin:0;padding:0;display:grid;gap:2px}
 .edo-types ul{list-style:none;margin:3px 0 0;padding:0;display:grid;gap:3px}
 .edo-ty{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;align-items:center;width:100%;padding:5px 6px;margin:0 -6px;border:0;border-radius:6px;background:none;font:inherit;text-align:left;cursor:pointer;color:var(--text)}
 .edo-ty:hover{background:var(--surface-2)}
-.edo-ty .tn{font-size:12.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.edo-ty .tc{font-size:13px;font-weight:700}
+.edo-ty .tn{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.edo-ty .tc{font-size:13.5px;font-weight:700}
 .edo-more summary{cursor:pointer;font-size:12px;color:var(--brand);padding:4px 0;list-style:none}.edo-more summary::-webkit-details-marker{display:none}.edo-more summary b{font-weight:700}
 .edo-more[open] summary{color:var(--text-3)}
 @media (max-width:640px){.edo-view{margin-left:0}.edo-grid{grid-template-columns:1fr}}
