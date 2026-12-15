@@ -68,6 +68,18 @@ const siteWith = (all, how) => { const calls = []; return { calls, call: async (
   site = siteWith(noid, "page"); r = await core.edoReadList(site, "inbox", "overdue", { limit: 50 });
   ok(r.items.length === 9 && r.noid === 1, "a row without an id is counted, not sent");
 
+  // a site that pages unstably: with a page of 50 a task is seen twice and another one is missed; with a page of 30 the list is right. The second reading brings the missed task back.
+  const real = mk(120); const shaky = { call: async (path, body) => { const L = body.limit, from = (body.page - 1) * L; let rows = real.slice(from, from + L); if (L === 50 && body.page === 2) rows = [real[49]].concat(real.slice(51, 100)); return rows; } };
+  let chk = await core.edoReadChecked(shaky, "inbox", "overdue", { limit: 50 });
+  ok(chk.items.length === 120 && chk.dups === 1 && chk.found === 1, "a task that slipped between two pages is found by the second reading (" + chk.items.length + ")");
+  // a repeat that stays a repeat: the other reading finds nothing new
+  const stable = mk(60); stable[55] = stable[3]; let calls0 = 0;
+  chk = await core.edoReadChecked({ call: async (p_, b) => { calls0++; return stable.slice((b.page - 1) * b.limit, b.page * b.limit); } }, "inbox", "overdue", { limit: 50 });
+  ok(chk.items.length === 59 && chk.found === 0 && chk.dups >= 1, "a repeat of the site itself stays a repeat; nothing is added");
+  // a list without repeats is read once
+  calls0 = 0; await core.edoReadChecked({ call: async (p_, b) => { calls0++; return mk(60).slice((b.page - 1) * b.limit, b.page * b.limit); } }, "inbox", "overdue", { limit: 50 });
+  ok(calls0 === 2, "no repeats: no second reading");
+
   /* ---- all six lists ---- */
   const sleep = async () => {};
   const platform = () => { const posts = []; return { posts, server: async (method, path, body) => { posts.push({ method, path, body }); return { created: body.rows.length, updated: 0, removed: 0, rows: body.rows.length }; } }; };
