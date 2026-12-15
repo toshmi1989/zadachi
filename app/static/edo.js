@@ -271,6 +271,9 @@ async function edoSettings(box) {
   paintTypes();
 
   /* the staff: the executors of the tasks are found in this list by the surname and the initials */
+  /* a person without a photo: what is known about the users of the platform with the same surname (the photo is looked for there, too) */
+  const why = p => !p.why ? "" : p.why.kind === "nouser" ? '<small class="ph-why"><span>в «Пользователях» такой фамилии нет: загрузите фото кнопкой слева</span></small>'
+    : `<small class="ph-why"><span>${p.why.kind === "nophoto" ? "в «Пользователях» есть, но без фото:" : "в «Пользователях» только другой человек с этой фамилией:"}</span> <b data-notr>${esc(p.why.user)}</b></small>`;
   const pc = $("#s-people", box); let P = people.items.map(x => ({ ...x })), pOpen = false;
   const paintPeople = () => {
     const groups = [...new Set(P.map(p => p.grp))];
@@ -278,7 +281,7 @@ async function edoSettings(box) {
       <div class="inl" style="margin-bottom:10px;flex-wrap:wrap"><label class="btn sm">${icon("upload")}Загрузить список из Excel<input type="file" id="p-file" accept=".xlsx" hidden></label><span class="hint">Колонки «№» и «Ф.И.Ш»; над сотрудниками — название отдела. Список в файле заменит текущий.</span></div>
       <div id="p-res"></div>
       <details id="p-det"${pOpen ? " open" : ""}><summary class="btn sm" style="margin-bottom:10px">Показать и изменить список</summary>
-      <div class="scroll-x"><table class="plain edo-edit"><thead><tr><th>Фото</th><th>Отдел</th><th>Сотрудник (ФАМИЛИЯ ИМЯ ОТЧЕСТВО или «M.M.Karimov» латиницей, как на сайте)</th><th></th></tr></thead><tbody>${P.map((p, i) => `<tr><td><button type="button" class="ph-mini" data-ph="${i}" data-tip="Загрузить фото" aria-label="Фото">${p.photo ? `<span class="av ph"><img src="${esc(p.photo)}" alt="" loading="lazy"></span>` : avatar(i + 1, p.name || "?", "")}</button></td><td><input data-i="${i}" data-f="grp" value="${esc(p.grp)}" list="p-groups" aria-label="Отдел"></td><td><input data-i="${i}" data-f="name" value="${esc(p.name)}" aria-label="Сотрудник"></td><td><button class="btn sm" data-del="${i}" aria-label="Удалить">${icon("trash")}</button></td></tr>`).join("")}</tbody></table></div>
+      <div class="scroll-x"><table class="plain edo-edit"><thead><tr><th>Фото</th><th>Отдел</th><th>Сотрудник (ФАМИЛИЯ ИМЯ ОТЧЕСТВО или «M.M.Karimov» латиницей, как на сайте)</th><th></th></tr></thead><tbody>${P.map((p, i) => `<tr><td><button type="button" class="ph-mini" data-ph="${i}" data-tip="Загрузить фото" aria-label="Фото">${p.photo ? `<span class="av ph"><img src="${esc(p.photo)}" alt="" loading="lazy"></span>` : avatar(i + 1, p.name || "?", "")}</button></td><td><input data-i="${i}" data-f="grp" value="${esc(p.grp)}" list="p-groups" aria-label="Отдел"></td><td><input data-i="${i}" data-f="name" value="${esc(p.name)}" aria-label="Сотрудник">${why(p)}</td><td><button class="btn sm" data-del="${i}" aria-label="Удалить">${icon("trash")}</button></td></tr>`).join("")}</tbody></table></div>
       <datalist id="p-groups">${groups.map(g => `<option value="${esc(g)}">`).join("")}</datalist>
       <div class="acts" style="justify-content:flex-start"><button class="btn sm" id="p-add">${icon("plus")}Добавить сотрудника</button><button class="btn sm pri" id="p-save">Сохранить</button></div></details>`;
     $("#p-det", pc).ontoggle = e => { pOpen = e.target.open; };

@@ -126,3 +126,28 @@ def test_edo_photo_rules(admin):
     assert spec.delete("/api/edo/photo", params={"name": "ZZPHOTO ZAKIR ZAKIROVICH"}).status_code == 403
     assert user.get(ok_.split("?")[0]).status_code == 403
     d = connect(); d.execute("DELETE FROM users WHERE login IN ('ph.spec', 'ph.usr')"); d.execute("DELETE FROM edo_photos"); d.commit(); d.close()
+
+
+def test_the_photo_is_found_through_the_differences_of_the_spelling(admin):
+    """The users of the platform come from another system: «Khalilov Shahzod Bakhtiyor», «Халилов Шаҳзод Бахтиёр ўғли» are the same person as «XALILOV SHAHZOD BAXTIYOR O‘G‘LI»."""
+    c = connect(); c.execute("DELETE FROM edo_people"); c.execute("DELETE FROM edo_photos")
+    c.execute("INSERT INTO edo_people(name, grp, sort) VALUES ('XALILOV SHAHZOD BAXTIYOR O‘G‘LI', 'A', 0), ('NASIROVA RANO RAXIMOVNA', 'A', 1), ('QOSIMOV AKMAL ORIF O‘G‘LI', 'A', 2), ('SOLO SERGEY SERGEEVICH', 'A', 3), ('TOLIPOV TOHIR TOLIPOVICH', 'A', 4)")
+    c.commit(); c.close()
+    ids = {}
+    for login, name in (("ph.k1", "Халилов Шаҳзод Бахтиёр ўғли"), ("ph.k2", "Nasirova Rano Rahimovna"), ("ph.k3", "Kosimov Akmal Orif ugli"), ("ph.k4", "Tolipov Anvar Tolipovich")):
+        ids[login] = mkuser(admin, login, name)
+    for login in ("ph.k1", "ph.k2", "ph.k3"):
+        admin.post(f"/api/users/{ids[login]}/photo", files={"file": ("a.jpg", JPG, "image/jpeg")})
+    people = {p["name"]: p for p in admin.get("/api/edo/people").json()["items"]}
+    assert people["XALILOV SHAHZOD BAXTIYOR O‘G‘LI"]["photo"].startswith(f"/api/photo/{ids['ph.k1']}")          # Cyrillic
+    assert people["NASIROVA RANO RAXIMOVNA"]["photo"].startswith(f"/api/photo/{ids['ph.k2']}")                  # h / x
+    assert people["QOSIMOV AKMAL ORIF O‘G‘LI"]["photo"].startswith(f"/api/photo/{ids['ph.k3']}")                # q / k
+    assert people["SOLO SERGEY SERGEEVICH"]["why"] == {"kind": "nouser"} and people["SOLO SERGEY SERGEEVICH"]["photo"] == ""
+    w = people["TOLIPOV TOHIR TOLIPOVICH"]["why"]
+    assert w["kind"] == "other" and w["user"] == "Tolipov Anvar Tolipovich"                                      # the surname is there, the name is another person
+    admin.post(f"/api/users/{ids['ph.k4']}/photo", files={"file": ("a.jpg", JPG, "image/jpeg")})
+    assert next(p for p in admin.get("/api/edo/people").json()["items"] if p["name"].startswith("TOLIPOV"))["photo"] == ""      # another first name: not the same person, no photo
+    admin.delete(f"/api/users/{ids['ph.k4']}/photo")
+    w = next(p for p in admin.get("/api/edo/people").json()["items"] if p["name"].startswith("NASIROVA"))
+    assert w["why"] is None
+    d = connect(); d.execute("DELETE FROM users WHERE login LIKE 'ph.k%'"); d.commit(); d.close()

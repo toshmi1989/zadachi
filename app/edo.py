@@ -126,25 +126,54 @@ def day_of(v) -> str:
     return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else ""
 
 
-def name_key(s: str) -> tuple[str, str, str] | None:
-    """(surname, first initial, second initial) of «M.M.Karimov», «Sh.B.Xalilov» or the full «XALILOV SHAHZOD BAXTIYOR O‘G‘LI»; None for what is not a person."""
+def _name_parts(s: str):
+    """(surname, [given name, patronymic] or [initials]) of «M.M.Karimov», «Sh.B.Xalilov» or the full «XALILOV SHAHZOD BAXTIYOR O‘G‘LI»; None for what is not a person."""
     s = _apos(s).strip()
     if not s:
         return None
     if "." in s:
         pieces = [p.strip() for p in s.split(".") if p.strip()]
         if len(pieces) >= 2 and all(re.fullmatch(r"[A-Za-zА-Яа-я']{1,3}", p) for p in pieces[:-1]) and len(pieces[-1]) > 1:
-            ini = [p[0].casefold() for p in pieces[:-1]]
-            return pieces[-1].casefold(), ini[0], ini[1] if len(ini) > 1 else ""
+            return pieces[-1], pieces[:-1]
         return None
     tokens = s.split()
     if len(tokens) < 2 or len(tokens) > 5:
         return None
-    cut = {"o'g'li", "ogli", "o'g'l", "qizi", "kizi", "ugli", "оғли", "қизи"}
+    cut = {"o'g'li", "ogli", "o'g'l", "qizi", "kizi", "ugli", "оғли", "қизи", "ўғли", "угли", "кизи", "оглы"}
     rest = [t for t in tokens[1:] if t.casefold() not in cut]
-    if not all(t[0].isupper() for t in [tokens[0]] + rest):          # «Davlat tibbiy sug‘urta jamg‘armasi» is an organization, not a person
+    if not rest or not all(t[0].isupper() for t in [tokens[0]] + rest):          # «Davlat tibbiy sug‘urta jamg‘armasi» is an organization, not a person
         return None
-    return tokens[0].casefold(), rest[0][0].casefold(), rest[1][0].casefold() if len(rest) > 1 else ""
+    return tokens[0], rest
+
+
+def name_key(s: str) -> tuple[str, str, str] | None:
+    """(surname, first initial, second initial), lower case; None for what is not a person."""
+    p = _name_parts(s)
+    if not p:
+        return None
+    sur, giv = p
+    return sur.casefold(), giv[0][0].casefold(), giv[1][0].casefold() if len(giv) > 1 else ""
+
+
+_CYR = dict(zip("абвгдеёжзийклмнопрстуфхцчшъыьэюяўқғҳ", ["a", "b", "v", "g", "d", "e", "o", "j", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "x", "c", "c", "s", "", "i", "", "e", "u", "a", "o", "k", "g", "x"]))
+
+
+def skel(s: str) -> str:
+    """A name without the differences of the spelling between the systems: «Khalilov», «Halilov» and «Халилов» are one «xalilov» (used only to look for a photo)."""
+    s = _apos(s).casefold().replace("'", "")
+    s = "".join(_CYR.get(ch, ch) for ch in s)
+    for a, b in (("dzh", "j"), ("zh", "j"), ("dj", "j"), ("kh", "x"), ("gh", "g"), ("sh", "s"), ("ch", "c"), ("ts", "c"), ("h", "x"), ("q", "k"), ("w", "v"), ("y", "i"), ("ey", "e")):
+        s = s.replace(a, b)
+    return re.sub(r"(.)\1+", r"\1", s)
+
+
+def pk(name: str):
+    """The key of a person for the photos: the skeleton of the surname and of the initials."""
+    p = _name_parts(name)
+    if not p:
+        return None
+    sur, giv = p
+    return skel(sur), skel(giv[0])[:1], skel(giv[1])[:1] if len(giv) > 1 else ""
 
 
 def split_execs(s) -> list[str]:
@@ -180,24 +209,27 @@ def pkey(name: str) -> str:
 
 
 def photo_index(c):
-    """A function «name of the employee -> address of the photo». Two sources: the photos loaded on the page of the EDO settings (by the key of the name) and the photos of the users
-    of the platform (the page Users); the first wins. A person is found by the surname and the initials (read only: this module does not change the users)."""
-    exact, loose = {}, {}
+    """A function «name of the employee -> address of the photo», and a function «name -> why there is none». Two sources of photos: the ones loaded on the page of the EDO settings
+    (by the key of the name) and the ones of the users of the platform (the page Users); the first wins. A person is found by the surname and the initials, the differences of the
+    spelling between the systems (Kh / X / H, Cyrillic / Latin) do not matter. Read only: this module does not change the users."""
+    exact, loose, users = {}, {}, {}
 
     def put(k, src, ident, url):
         exact.setdefault(k, url)
         loose.setdefault((k[0], k[1]), {})[(src, ident)] = (url, k[2])
     for r in c.execute("SELECT id, key, v FROM edo_photos"):
-        k = tuple((r["key"].split("|") + ["", ""])[:3])
-        put(k, "e", r["id"], f"/api/edo/photo/{r['id']}?v={r['v']}")
-    for r in c.execute("SELECT id, name, excel_name, photo_v FROM users WHERE photo_v > 0"):
+        a = (r["key"].split("|") + ["", "", ""])[:3]
+        put((skel(a[0]), skel(a[1])[:1], skel(a[2])[:1]), "e", r["id"], f"/api/edo/photo/{r['id']}?v={r['v']}")
+    for r in c.execute("SELECT id, name, excel_name, photo_v FROM users WHERE active = 1 OR photo_v > 0"):
         for nm in (r["name"], r["excel_name"]):
-            k = name_key(nm or "")
+            k = pk(nm or "")
             if k:
-                put(k, "u", r["id"], f"/api/photo/{r['id']}?v={r['photo_v']}")
+                users.setdefault(k[0], []).append((k, r["name"], r["photo_v"] > 0))
+                if r["photo_v"] > 0:
+                    put(k, "u", r["id"], f"/api/photo/{r['id']}?v={r['photo_v']}")
 
     def find(name: str) -> str:
-        k = name_key(name)
+        k = pk(name)
         if not k:
             return ""
         if k in exact:
@@ -208,6 +240,18 @@ def photo_index(c):
             if not k[2] or not k2:
                 return url
         return ""
+
+    def why(name: str):
+        """For a person without a photo: what is known about the users of the platform with this surname (None if there is a photo)."""
+        k = pk(name)
+        if not k or find(name):
+            return None
+        same = users.get(k[0], [])
+        if not same:
+            return {"kind": "nouser"}
+        mine = [u for u in same if u[0][1] == k[1]] or same
+        return {"kind": "nophoto" if mine[0][0][1] == k[1] else "other", "user": mine[0][1]}
+    find.why = why
     return find
 
 
@@ -672,7 +716,7 @@ def api_people(request: Request):
     try:
         find = photo_index(c)
         own = {r["key"] for r in c.execute("SELECT key FROM edo_photos")}
-        return {"items": [dict(r) | {"photo": find(r["name"]), "own": pkey(r["name"]) in own} for r in c.execute("SELECT id, name, grp FROM edo_people ORDER BY sort, id")]}
+        return {"items": [dict(r) | {"photo": find(r["name"]), "own": pkey(r["name"]) in own, "why": find.why(r["name"])} for r in c.execute("SELECT id, name, grp FROM edo_people ORDER BY sort, id")]}
     finally:
         c.close()
 

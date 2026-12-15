@@ -744,4 +744,5 @@ table.dbt{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px;
 @media (max-width:520px){.ph-stage{margin:0 auto}}
 .ph-mini{display:block;padding:0;border:0;background:none;border-radius:13px;cursor:pointer;transition:transform var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}.ph-mini:hover{transform:scale(1.08);box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--brand)}
 .ph-mini .av{width:34px;height:34px;border-radius:50%}.edo-edit td:first-child{width:50px}
+.ph-why{display:block;margin:3px 2px 0;font-size:11.5px;color:var(--text-3)}.ph-why b{color:var(--text-2);font-weight:600}
 
