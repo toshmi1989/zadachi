@@ -646,7 +646,7 @@ async def api_people_put(request: Request):
         if not name:
             continue
         if not name_key(name):
-            raise EdoError(f"«{name[:60]}»: не похоже на имя. Нужно «ФАМИЛИЯ ИМЯ ОТЧЕСТВО» или «М.М.Каримов» (инициалы и фамилия как на сайте)")
+            raise EdoError(f"«{name[:60]}»: не похоже на имя. Нужно «ФАМИЛИЯ ИМЯ ОТЧЕСТВО» или «M.M.Karimov» (инициалы и фамилия латиницей, как на сайте)")
         people.append({"name": name[:120], "grp": str((it or {}).get("grp") or "").strip()[:200]})
     with tx() as c:
         c.execute("DELETE FROM edo_people")
