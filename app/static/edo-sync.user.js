@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EDO: списки → дашборд «Задачи»
 // @namespace    zadachi-edo
-// @version      1.0.2
+// @version      1.0.3
 // @description  Читает списки раздела EDO на edo.ijro.uz (Ижро учун, Мурожаатлар, Юборилган) из вашей уже открытой сессии и передаёт их в дашборд EDO платформы «Задачи». Только чтение, на сайте ничего не меняется. Отдельный скрипт со своей кнопкой и своим ключом: к дашборду задач отношения не имеет.
 // @match        https://edo.ijro.uz/*
 // @connect      {{HOST}}
@@ -218,14 +218,14 @@
      the second reading finds what the first one missed; the rows of all readings are united. A repeat that stays a repeat is the site's own. */
   async function edoReadChecked(client, section, lst, opts) {
     const first = await edoReadList(client, section, lst, opts);
-    if (!first.dups) return Object.assign(first, { found: 0 });
-    const all = new Map(first.items.map(x => [x.ext_id, x])); let found = 0;
+    if (!first.dups) return Object.assign(first, { found: 0, passes: [first.items.length] });
+    const all = new Map(first.items.map(x => [x.ext_id, x])); let found = 0; const passes = [first.items.length];
     for (const limit of [30, 40, 25]) {
       const again = await edoReadList(client, section, lst, Object.assign({}, opts, { limit })); let added = 0;
       again.items.forEach(x => { if (!all.has(x.ext_id)) { all.set(x.ext_id, x); added++; } });
-      found += added; if (!added) break;
+      passes.push(again.items.length); found += added; if (!added) break;
     }
-    return Object.assign(first, { items: [...all.values()], found });
+    return Object.assign(first, { items: [...all.values()], found, passes });
   }
   /* all six lists: each is sent to the platform when it is read completely; a list that failed is left as it was (a half-read list would take tasks off by mistake) */
   async function runEdo({ server, client, onProgress, shouldStop, sleep, limit = 50, pause = 350, mainOnly = true }) {
@@ -244,7 +244,7 @@
         const got = read.items.length + read.dups + read.noid;      // every row the site gave: its repeats and the rows without an id are counted, they are not lost tasks
         if (got < read.total) throw new Error("прочитано " + got + " из " + read.total + (read.dups || read.noid ? " (повторов: " + read.dups + ", без номера: " + read.noid + ")" : "") + ", список не передан");
         const r = await server("POST", "/api/edo/ingest", { section: sec, list: lst, total: read.items.length, rows: read.items });
-        out.lists.push(Object.assign({ section: sec, list: lst, label, site: read.total, dups: read.dups, noid: read.noid, found: read.found }, r));
+        out.lists.push(Object.assign({ section: sec, list: lst, label, site: read.total, dups: read.dups, noid: read.noid, found: read.found, passes: read.passes, tasks: new Set(read.items.map(x => String(x.ext_id).split("#")[0].split("|")[0])).size }, r));
       } catch (e) {
         if (e instanceof SessionError || e instanceof RateError) { out.stopped = e.message; break; }
         out.errors.push(label + ": " + (e.message || e));
@@ -253,7 +253,7 @@
     }
     return out;
   }
-  const edoSummary = r => (r.stopped ? r.stopped + "\n" : "") + r.lists.map(l => `${l.label}: на сайте ${l.site}, новых ${l.created}, обновлено ${l.updated}, ушло ${l.removed}` + (l.dups || l.noid ? ` (повторов строки на сайте: ${l.dups}, без номера: ${l.noid}` + (l.found ? `, при перечитывании найдено ещё: ${l.found}` : "") + ")" : "")).join("\n")
+  const edoSummary = r => (r.stopped ? r.stopped + "\n" : "") + r.lists.map(l => `${l.label}: на сайте ${l.site}, новых ${l.created}, обновлено ${l.updated}, ушло ${l.removed}` + (l.dups || l.noid ? ` (повторов строки на сайте: ${l.dups}, без номера: ${l.noid}` + (l.found ? `, при перечитывании найдено ещё: ${l.found}` : "") + (l.passes && l.passes.length > 1 ? `; чтений: ${l.passes.join(" / ")}, разных задач: ${l.tasks}` : "") + ")" : "")).join("\n")
     + (r.errors.length ? "\nНе удалось: " + r.errors.join("; ") : "") + (r.lists.length ? "\nОткройте в платформе раздел EDO." : "");
 
 
