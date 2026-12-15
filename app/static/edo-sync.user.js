@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EDO: списки → дашборд «Задачи»
 // @namespace    zadachi-edo
-// @version      1.0.0
+// @version      1.0.1
 // @description  Читает списки раздела EDO на edo.ijro.uz (Ижро учун, Мурожаатлар, Юборилган) из вашей уже открытой сессии и передаёт их в дашборд EDO платформы «Задачи». Только чтение, на сайте ничего не меняется. Отдельный скрипт со своей кнопкой и своим ключом: к дашборду задач отношения не имеет.
 // @match        https://edo.ijro.uz/*
 // @connect      {{HOST}}
@@ -189,7 +189,7 @@
   /* one whole list: page after page until the site's own count (the field `total` of every row) is reached. Whether the site pages by `page` or by `offset` is not assumed:
      if the second page begins with the same task as the first, the other way is tried. */
   async function edoReadList(client, section, lst, { limit = 50, mainOnly = true, sleep, pause = 350, onPage } = {}) {
-    const items = [], seen = new Set(); let total = null, style = "page", first = "";
+    const items = [], seen = new Map(); let total = null, style = "page", first = "", dups = 0, noid = 0;
     for (let page = 1; page <= 400; page++) {
       let rows = listOf(await client.call(EDO.paths[section], edoBody(section, lst, page, limit, mainOnly, style)));
       if (page === 2 && rows.length && edoRef(section, rows[0]) === first) {
@@ -201,12 +201,18 @@
       if (page === 1) first = edoRef(section, rows[0]);
       const t = Number(rows[0].total); if (Number.isFinite(t)) total = t;
       let fresh = 0;
-      for (const it of rows) { const ref = edoRef(section, it); if (!ref || ref === "|" || seen.has(ref)) continue; seen.add(ref); fresh++; items.push(edoRow(section, lst, it)); }
-      if (onPage) onPage({ page, got: items.length, total });
-      if (!fresh || rows.length < limit || (total !== null && items.length >= total)) break;
+      for (const it of rows) {
+        const ref = edoRef(section, it); if (!ref || ref === "|") { noid++; continue; }
+        const raw = JSON.stringify(it), prev = seen.get(ref);
+        if (prev === undefined) { seen.set(ref, [raw]); fresh++; items.push(edoRow(section, lst, it)); continue; }
+        if (prev.includes(raw)) { dups++; continue; }       // the very same row again: the site lists it twice
+        prev.push(raw); fresh++; const row = edoRow(section, lst, it); row.ext_id = ref + "#" + prev.length; items.push(row);   // the same ids, another row: a task of its own
+      }
+      if (onPage) onPage({ page, got: items.length + dups + noid, total });
+      if (!fresh || rows.length < limit || (total !== null && items.length + dups + noid >= total)) break;
       if (sleep) await sleep(pause);
     }
-    return { items, total: total === null ? items.length : total };
+    return { items, total: total === null ? items.length : total, dups, noid };
   }
   /* all six lists: each is sent to the platform when it is read completely; a list that failed is left as it was (a half-read list would take tasks off by mistake) */
   async function runEdo({ server, client, onProgress, shouldStop, sleep, limit = 50, pause = 350, mainOnly = true }) {
@@ -220,11 +226,12 @@
         let read = null;
         for (let attempt = 0; attempt < 2; attempt++) {          // the list moves while it is read (a task is done): once more before giving up
           read = await edoReadList(client, sec, lst, { limit, mainOnly, sleep, pause, onPage: p => { if (onProgress) onProgress({ i, n: jobs.length, what: label, got: p.got, total: p.total }); } });
-          if (read.items.length >= read.total) break;
+          if (read.items.length + read.dups + read.noid >= read.total) break;
         }
-        if (read.items.length < read.total) throw new Error("прочитано " + read.items.length + " из " + read.total + ", список не передан");
-        const r = await server("POST", "/api/edo/ingest", { section: sec, list: lst, total: read.total, rows: read.items });
-        out.lists.push(Object.assign({ section: sec, list: lst, label, site: read.total }, r));
+        const got = read.items.length + read.dups + read.noid;      // every row the site gave: its repeats and the rows without an id are counted, they are not lost tasks
+        if (got < read.total) throw new Error("прочитано " + got + " из " + read.total + (read.dups || read.noid ? " (повторов: " + read.dups + ", без номера: " + read.noid + ")" : "") + ", список не передан");
+        const r = await server("POST", "/api/edo/ingest", { section: sec, list: lst, total: read.items.length, rows: read.items });
+        out.lists.push(Object.assign({ section: sec, list: lst, label, site: read.total, dups: read.dups, noid: read.noid }, r));
       } catch (e) {
         if (e instanceof SessionError || e instanceof RateError) { out.stopped = e.message; break; }
         out.errors.push(label + ": " + (e.message || e));
@@ -233,7 +240,7 @@
     }
     return out;
   }
-  const edoSummary = r => (r.stopped ? r.stopped + "\n" : "") + r.lists.map(l => `${l.label}: на сайте ${l.site}, новых ${l.created}, обновлено ${l.updated}, ушло ${l.removed}`).join("\n")
+  const edoSummary = r => (r.stopped ? r.stopped + "\n" : "") + r.lists.map(l => `${l.label}: на сайте ${l.site}, новых ${l.created}, обновлено ${l.updated}, ушло ${l.removed}` + (l.dups || l.noid ? ` (повторов строки на сайте: ${l.dups}, без номера: ${l.noid})` : "")).join("\n")
     + (r.errors.length ? "\nНе удалось: " + r.errors.join("; ") : "") + (r.lists.length ? "\nОткройте в платформе раздел EDO." : "");
 
 

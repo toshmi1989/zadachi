@@ -54,6 +54,20 @@ const siteWith = (all, how) => { const calls = []; return { calls, call: async (
   site = siteWith(dup, "page"); r = await core.edoReadList(site, "inbox", "overdue", { limit: 50 });
   ok(r.items.length === 59, "a task seen twice is counted once");
 
+  // the site counts a row twice (the same task and recipient): that is the site's own repeat, not a lost task — the list is complete and is sent with the distinct rows
+  const rep = mk(60); rep[55] = rep[3]; rep[56] = rep[4];
+  let pfr = { posts: [], server: async (m_, path, body) => { pfr.posts.push(body); return { created: body.rows.length, updated: 0, removed: 0, rows: body.rows.length }; } };
+  let rr = await core.runEdo({ server: pfr.server, client: { call: async (path, body) => rep.slice((body.page - 1) * body.limit, body.page * body.limit) }, sleep: async () => {}, limit: 50 });
+  ok(rr.errors.length === 0 && pfr.posts[0].rows.length === 58 && pfr.posts[0].total === 58 && rr.lists[0].dups === 2 && /повторов строки на сайте: 2/.test(core.edoSummary(rr)), "the site lists two rows twice: the list is complete, sent with 58 distinct rows, the repeats are named in the summary");
+  // the same ids but a different row (another document under the same task and recipient): both are kept, the second under its own key
+  const var2 = mk(10); var2[7] = Object.assign({}, var2[2], { contents: "another content" });
+  site = siteWith(var2, "page"); r = await core.edoReadList(site, "inbox", "overdue", { limit: 50 });
+  ok(r.items.length === 10 && r.items.filter(x => x.ext_id === "t2|r2").length === 1 && r.items.filter(x => x.ext_id === "t2|r2#2").length === 1 && r.dups === 0, "the same ids with a different row are two tasks");
+  // rows without an id cannot be told apart: they are counted as read and named in the summary
+  const noid = mk(10); noid[4] = { total: "10", contents: "no id" };
+  site = siteWith(noid, "page"); r = await core.edoReadList(site, "inbox", "overdue", { limit: 50 });
+  ok(r.items.length === 9 && r.noid === 1, "a row without an id is counted, not sent");
+
   /* ---- all six lists ---- */
   const sleep = async () => {};
   const platform = () => { const posts = []; return { posts, server: async (method, path, body) => { posts.push({ method, path, body }); return { created: body.rows.length, updated: 0, removed: 0, rows: body.rows.length }; } }; };
