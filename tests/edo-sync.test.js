@@ -54,11 +54,16 @@ const siteWith = (all, how) => { const calls = []; return { calls, call: async (
   site = siteWith(dup, "page"); r = await core.edoReadList(site, "inbox", "overdue", { limit: 50 });
   ok(r.items.length === 59, "a task seen twice is counted once");
 
-  // the site counts a row twice (the same task and recipient): that is the site's own repeat, not a lost task — the list is complete and is sent with the distinct rows
+  // the site gives a row twice and the tasks are fewer than the site counts: the list is NOT sent (it would take the missed tasks off the dashboard)
   const rep = mk(60); rep[55] = rep[3]; rep[56] = rep[4];
   let pfr = { posts: [], server: async (m_, path, body) => { pfr.posts.push(body); return { created: body.rows.length, updated: 0, removed: 0, rows: body.rows.length }; } };
   let rr = await core.runEdo({ server: pfr.server, client: { call: async (path, body) => rep.slice((body.page - 1) * body.limit, body.page * body.limit) }, sleep: async () => {}, limit: 50 });
-  ok(rr.errors.length === 0 && pfr.posts[0].rows.length === 58 && pfr.posts[0].total === 58 && rr.lists[0].dups === 2 && /повторов строки на сайте: 2/.test(core.edoSummary(rr)), "the site lists two rows twice: the list is complete, sent with 58 distinct rows, the repeats are named in the summary");
+  ok(pfr.posts.length === 0 && rr.errors.length === 6 && /58 задач из 60/.test(rr.errors[0]), "repeats and fewer tasks than the site counts: nothing is sent");
+  // the same, but the tasks of the other readings fill the list: it is sent, the repeats are named in the summary
+  const real2 = mk(60), shaky2 = { call: async (path, body) => { const L = body.limit, from = (body.page - 1) * L; return L === 50 && body.page === 1 ? real2.slice(0, 49).concat([real2[3]]) : real2.slice(from, from + L); } };
+  pfr = { posts: [], server: async (m_, path, body) => { pfr.posts.push(body); return { created: body.rows.length, updated: 0, removed: 0, rows: body.rows.length }; } };
+  rr = await core.runEdo({ server: pfr.server, client: shaky2, sleep: async () => {}, limit: 50 });
+  ok(rr.errors.length === 0 && pfr.posts[0].rows.length === 60 && pfr.posts[0].total === 60 && rr.lists[0].dups === 1 && rr.lists[0].tasks === 60 && /повторов строки на сайте: 1/.test(core.edoSummary(rr)), "the readings are united: all 60 tasks are sent, the repeat is named in the summary");
   // the same ids but a different row (another document under the same task and recipient): both are kept, the second under its own key
   const var2 = mk(10); var2[7] = Object.assign({}, var2[2], { contents: "another content" });
   site = siteWith(var2, "page"); r = await core.edoReadList(site, "inbox", "overdue", { limit: 50 });
@@ -101,7 +106,7 @@ const siteWith = (all, how) => { const calls = []; return { calls, call: async (
   // a list that is longer than what was read (rows are fewer than the site's total) is retried once and then NOT sent
   const short = { call: async (path, body) => (body.page === 1 ? mk(10).map(x => Object.assign(x, { total: "12" })) : []) };
   pf = platform(); res = await core.runEdo({ server: pf.server, client: short, sleep });
-  ok(pf.posts.length === 0 && res.errors.length === 6 && /10 из 12/.test(res.errors[0]), "fewer rows than the site counts: nothing is sent");
+  ok(pf.posts.length === 0 && res.errors.length === 6 && /10 задач из 12/.test(res.errors[0]), "fewer rows than the site counts: nothing is sent");
   console.log(fails ? "\nFAILED: " + fails : "\nALL PASS");
   process.exit(fails ? 1 : 0);
 })();
