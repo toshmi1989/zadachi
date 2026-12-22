@@ -697,6 +697,8 @@ def ingest(c, key_row, body: dict) -> dict:
                 term_split += 1
                 if new_id not in [x for x, _ in expanded]:
                     expanded.append((new_id, it))
+        elif d_old != d_new and d_old[:7] == d_new[:7] and row and row["due"] and row["due"][:7] == d_new[:7]:
+            tasks.follow_term(c, tid, d_new)                     # the site moved the day inside the month: our term follows (the status «not done» no longer says overdue)
     for tid, it in expanded:
         sec = it.get("section") if it.get("section") in SECTION_BY_ID else ""
         is_found = bool(it.get("found")) and bool(sec)

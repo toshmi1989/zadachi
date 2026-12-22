@@ -215,8 +215,8 @@ def split_term(c, task_id: int, new_due: str) -> int | None:
     So November counts it as done and December as not done. Only for an open task whose term moves to another month. Returns the id of the task of the new month
     (an existing task of that code in that month is used as it is), or None when nothing was moved."""
     old = c.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-    if not old or old["status"] not in OPEN or old["manual"] or not old["due"] or not new_due or old["due"][:7] == new_due[:7]:
-        return None
+    if not old or old["status"] not in OPEN or old["manual"] == 1 or not old["due"] or not new_due or old["due"][:7] == new_due[:7]:
+        return None                     # a task added by hand (manual=1) is not on the site, so the site cannot move its term; one added by its CODE (manual=2) is the site's task like any other
     base = old["site_code"] or old["code"]
     twin = c.execute("SELECT id FROM tasks WHERE COALESCE(NULLIF(site_code, ''), code) = ? AND scope = ? AND org_id = ? AND substr(due, 1, 7) = ? AND id != ? AND status != 'gone'",
                      (base, old["scope"], old["org_id"], new_due[:7], task_id)).fetchone()
@@ -228,9 +228,9 @@ def split_term(c, task_id: int, new_due: str) -> int | None:
             code, n = f"{base}#{new_due}-{n}", n + 1
         t = now()
         new_id = c.execute("""INSERT INTO tasks(code, site_code, scope, org_id, seq, kind, doc_no, doc_date, point, text, due, close_date, assignee_id, assignee_raw, status, tag, ext_date, ext_n,
-                                                created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                                manual, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                            (code, base, old["scope"], old["org_id"], old["seq"], old["kind"], old["doc_no"], old["doc_date"], old["point"], old["text"], new_due, None, old["assignee_id"],
-                            old["assignee_raw"], old["status"], old["tag"], old["ext_date"], old["ext_n"], t, t)).lastrowid
+                            old["assignee_raw"], old["status"], old["tag"], old["ext_date"], old["ext_n"], old["manual"], t, t)).lastrowid
         cols = ", ".join(r["name"] for r in c.execute("PRAGMA table_info(ijro_snapshots)") if r["name"] != "task_id")
         c.execute(f"INSERT INTO ijro_snapshots(task_id, {cols}) SELECT ?, {cols} FROM ijro_snapshots WHERE task_id=?", (new_id, task_id))   # what was read from the site belongs to both
         c.execute("INSERT INTO task_events(task_id, user_id, field, old, new, created_at) VALUES (?,?,?,?,?,?)",
@@ -239,6 +239,18 @@ def split_term(c, task_id: int, new_due: str) -> int | None:
     c.execute("INSERT INTO task_events(task_id, user_id, field, old, new, created_at) VALUES (?,?,?,?,?,?)",
               (task_id, None, "term", old["due"], f"{new_due} (срок перенесён на другой месяц: этот месяц закрыт)", now()))
     return new_id
+
+
+def follow_term(c, task_id: int, new_due: str) -> bool:
+    """The site moved the term of an open task inside the same month: ours follows (a task that is overdue by the old term may not be by the new one). The history says why.
+    The task is NOT marked as edited by a person: the site did it. A done task, a task added by hand and a task without a term are left alone."""
+    old = c.execute("SELECT status, manual, due FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if not old or old["status"] not in OPEN or old["manual"] == 1 or not old["due"] or not new_due or old["due"] == new_due:
+        return False
+    c.execute("INSERT INTO task_events(task_id, user_id, field, old, new, created_at) VALUES (?,?,?,?,?,?)",
+              (task_id, None, "term", old["due"], f"{new_due} (срок изменён на сайте)", now()))
+    c.execute("UPDATE tasks SET due=?, updated_at=? WHERE id=?", (new_due, now(), task_id))
+    return True
 
 
 def _date_or_none(v) -> str | None:

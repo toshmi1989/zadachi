@@ -306,7 +306,7 @@ def apply(c, rows: list[dict], warnings: list[str], filename: str, user_id: int 
             m.add({"id": new_id, "code": code, "site_code": r["code"], "due": r["due"], "status": r["status"], "edited": 0, "close_src": "", "manual": 0})
             ext_pairs.append((new_id, r))
             continue
-        if "unit_id" in r and r["due"] and cur_row["due"] and r["due"][:7] != cur_row["due"][:7] and cur_row["status"] in ("todo", "progress") and not cur_row["manual"]:
+        if "unit_id" in r and r["due"] and cur_row["due"] and r["due"][:7] != cur_row["due"][:7] and cur_row["status"] in ("todo", "progress") and cur_row["manual"] != 1:
             term_moved += 1                                  # the site moved the term of an open task to another month: the old month is done, the new month carries the work
             if not dry:
                 new_id = tasks.split_term(c, cur_row["id"], r["due"])
