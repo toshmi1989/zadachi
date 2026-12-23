@@ -497,6 +497,10 @@ async def api_task_by_codes(request: Request):
         bad("За один раз можно добавить до 300 кодов")
     created, existing, invalid, seen = [], [], [], set()
     with tx() as c:
+        org = b.get("org")
+        org = int(org) if isinstance(org, (int, str)) and not isinstance(org, bool) and str(org).isdigit() else 1      # the organization whose editor the person is in: the task waits there until the site names its department
+        if not c.execute("SELECT 1 FROM orgs WHERE id=?", (org,)).fetchone():
+            bad("Неизвестная организация")
         for tok in tokens:
             code = tok.strip().upper()
             if code in seen:
@@ -508,8 +512,8 @@ async def api_task_by_codes(request: Request):
             if c.execute("SELECT 1 FROM tasks WHERE code=? OR site_code=?", (code, code)).fetchone():
                 existing.append(code)
                 continue
-            c.execute("""INSERT INTO tasks(code, seq, kind, doc_no, point, text, status, tag, manual, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                      (code, 0, "", "", "", "", "todo", "", 2, now(), now()))
+            c.execute("""INSERT INTO tasks(code, org_id, seq, kind, doc_no, point, text, status, tag, manual, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (code, org, 0, "", "", "", "", "todo", "", 2, now(), now()))
             created.append(code)
         if created:
             audit(c, "task.create_by_code", "task", None, {"codes": created[:50], "count": len(created), "by_role": user["role"]})
@@ -568,7 +572,8 @@ def api_tasks_pending(request: Request):
         bad("Доступно администратору", 403)
     c = connect()
     try:
-        codes = ijro.pending_codes(c)
+        org = request.query_params.get("org")
+        codes = ijro.pending_codes(c, int(org) if org and org.isdigit() else None)
     finally:
         c.close()
     return {"count": len(codes), "codes": codes[:50]}

@@ -271,6 +271,7 @@ function siteBlock(t, admin) {
   return `<div class="sec-t">С ijro.uz</div>
     <div class="site-box"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${head}<span class="hint">проверено ${esc(s.checked_at.slice(0, 16))}</span>
       <a class="btn sm" style="margin-left:auto" href="${esc(s.link)}" target="_blank" rel="noopener noreferrer" ${s.exact_link ? "" : `data-copycode="${esc(t.code)}"`}>${icon("ext")}${s.exact_link ? "Открыть задачу на ijro" : "Открыть раздел и скопировать код"}</a></div>
+      ${admin && s.site_due ? `<p class="hint" style="margin:8px 0 0">Срок на сайте: <b>${esc(s.site_due.split("-").reverse().join("."))}</b>${t.due && t.due !== s.site_due ? ` · у нас: <b>${esc(t.due.split("-").reverse().join("."))}</b> (не совпадает)` : ""}</p>` : ""}
       ${stageBlock(t, admin)}
       ${s.note ? `<p class="hint" style="margin:8px 0 0">${esc(s.note)}</p>` : ""}
       ${s.locked ? `<div class="warn" style="margin-top:10px">${icon("info")}<span>Статус изменён вручную: с официальным сайтом эта задача больше не сверяется (её статус и срок остаются такими, как вы поставили).</span>${["admin", "specialist"].includes(Z.me.role) ? '<button class="btn sm" id="site-relock" style="margin-left:auto">Сверять снова</button>' : ""}</div>` : ""}

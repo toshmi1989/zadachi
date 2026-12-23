@@ -658,7 +658,7 @@ def site_info(snap, our_status: str, due: str | None = None, admin: bool = True,
             "label": label, "note": note, "known": cl["known"], "proposed": cl["status"],
             "proposed_label": STATUSES.get(cl["status"], "") if cl["status"] else "", "diff": diff,
             "site_open_we_done": bool(snap["found"] and cl["known"] and (cl["status"] in ("todo", "progress") or cl.get("open")) and our_status == "done") and not locked, "locked": locked,
-            "checked_at": snap["checked_at"], "link": card_link(snap), "exact_link": bool(setting("ijro_card_tpl").strip() and snap["recipient_id"]),
+            "checked_at": snap["checked_at"], "site_due": (_day(snap["due_ms"]).isoformat() if admin and snap["found"] and snap["due_ms"] and not snap["repeatable"] else None), "link": card_link(snap), "exact_link": bool(setting("ijro_card_tpl").strip() and snap["recipient_id"]),
             "secret": bool(snap["is_secret"]), "answers": answers_out(snap), "answers_total": live_answers(snap)[1], "answers_days": history_days(), "late": snap["site_status"] == 21,
             "stage": {k: v for k, v in st.items() if k != "new_due" or admin}}
 
@@ -690,8 +690,11 @@ def ingest(c, key_row, body: dict) -> dict:
         if not prev or not prev["due_ms"] or prev["repeatable"]:
             continue
         d_old, d_new = _day(prev["due_ms"]).isoformat(), _day(new_ms).isoformat()
-        row = c.execute("SELECT due FROM tasks WHERE id=?", (tid,)).fetchone()
-        if d_old[:7] != d_new[:7] and row and row["due"] and row["due"][:7] != d_new[:7]:
+        row = c.execute("SELECT due, manual FROM tasks WHERE id=?", (tid,)).fetchone()
+        # A task added by its code was never split before (the split refused every manual task): the site's term it has already shown us moved on without a trace, so the check
+        # of such a task does not wait for the change between two readings: the term that the site has NOW stands against ours, every time (a split closes the old month, so it happens once)
+        catch_up = bool(row and row["manual"] == 2)
+        if (d_old[:7] != d_new[:7] or catch_up) and row and row["due"] and row["due"][:7] != d_new[:7]:
             new_id = tasks.split_term(c, tid, d_new)
             if new_id:
                 term_split += 1
@@ -780,8 +783,11 @@ def ingest(c, key_row, body: dict) -> dict:
 CODE_RE = __import__("re").compile(r"^[A-Z]{2,4}\d{3,6}$")
 
 
-def pending_codes(c) -> list[str]:
-    """Tasks that were added by the code only and wait for their data (text, document, term, the responsible person): the collector brings it from the site's list."""
+def pending_codes(c, org: int | None = None) -> list[str]:
+    """Tasks that were added by the code only and wait for their data (text, document, term, the responsible person): the collector brings it from the site's list.
+    With `org`: only those that wait in the editor of that organization (the data of the site then moves each to the organization of its department)."""
+    if org:
+        return [r["code"] for r in c.execute("SELECT code FROM tasks WHERE manual=2 AND text='' AND org_id=? ORDER BY id", (org,))]
     return [r["code"] for r in c.execute("SELECT code FROM tasks WHERE manual=2 AND text='' ORDER BY id")]
 
 
