@@ -46,7 +46,9 @@ routes.editor = async function (page, params) {
     total = d.total;
     try {
       const pd = await api("/api/tasks-pending?org=" + Z.org);      // waiting for the script: those of the organization of this editor
-      $("#ed-pend", page).innerHTML = pd.count ? `<div class="warn" style="margin-bottom:14px">${icon("alert")}<span>Задач, которые ждут данных с сайта: <b>${pd.count}</b> (${esc(pd.codes.slice(0, 6).join(", "))}${pd.count > 6 ? "…" : ""}). Нажмите «Синхронизировать» в скрипте на ijro: он найдёт текст, документ, срок и ответственного. Если задача долго не заполняется, проверьте код.</span></div>` : "";
+      const grp = { main: "Асосий ижрочи", co: "Ҳамижрочи", vm: "ВМ топшириқлари" }, st = { todo: "не выполнена", progress: "в работе", done: "выполнена", info: "к сведению", gone: "нет на сайте" };
+      const why = (pd.items || []).slice(0, 8).map(x => `<div class="hint" style="margin:3px 0 0"><b>${esc(x.code)}</b> · ${esc(x.org_name)}, ${esc(grp[x.scope] || x.scope)}, ${esc(st[x.status] || x.status)}${x.org !== Z.org || x.scope !== Z.scope ? " (в этом списке её не видно: откройте эту организацию и группу)" : ""}${x.why ? `<br>${esc(x.why)}` : `<br>скрипт ещё не искал её в списках сайта`}</div>`).join("");
+      $("#ed-pend", page).innerHTML = pd.count ? `<div class="warn" style="margin-bottom:14px">${icon("alert")}<span>Задач, которые ждут данных с сайта: <b>${pd.count}</b> (${esc(pd.codes.slice(0, 6).join(", "))}${pd.count > 6 ? "…" : ""}). Нажмите «Синхронизировать» в скрипте на ijro: он найдёт текст, документ, срок и ответственного. Если задача долго не заполняется, проверьте код.${why}</span></div>` : "";
     } catch (e) { /* the banner is only a hint */ }
     rowsBox.innerHTML = d.items.length ? d.items.map(row).join("") : `<tr><td colspan="7"><div class="empty" style="padding:28px"><div class="big">📋</div>Задач по этим условиям нет${S.status === "open" ? `<div class="hint" style="margin-top:6px">В этом списке по умолчанию только невыполненные задачи: выполненные скрыты. Выберите статус «Все» или «Выполнено».</div>` : ""}</div></td></tr>`;
     const from = d.total ? (S.page - 1) * SIZE + 1 : 0;

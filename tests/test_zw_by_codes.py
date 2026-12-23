@@ -143,3 +143,21 @@ def test_a_periodic_code_added_by_code_fills_every_period_without_a_leftover(adm
     left = admin.get("/api/tasks?q=PRD1235&size=50&status=all").json()["items"]
     assert len(left) == 1 and not left[0]["pending"]                                                      # the placeholder is gone, the real task stays
     c = connect(); c.execute("DELETE FROM tasks WHERE code LIKE 'PRD123%' OR site_code LIKE 'PRD123%'"); c.commit(); c.close()
+
+
+def test_a_task_without_a_term_is_filled_and_a_task_that_is_not_in_the_list_says_so(admin):
+    h = hdr(admin)
+    assert admin.post("/api/tasks/by-codes", json={"codes": "FIL0002 FIL0003"}).json()["created"] == ["FIL0002", "FIL0003"]
+    data = export([row("FIL0002", PRIMARY, "Fill Person", "", text="3-банд-банд\\nЗадача без срока")])
+    r = admin.post("/api/sync/export?source=z&fill=1", content=data, headers=h).json()
+    assert r["filled"] == 1 and "FIL0003" in r["pending"] and "FIL0002" not in r["pending"]
+    t = task(admin, "FIL0002")
+    assert not t["pending"] and not t["due"] and "без срока" in t["text"]                     # a term-less task was skipped before and waited for ever
+    p = admin.get("/api/tasks-pending").json()
+    item = next(x for x in p["items"] if x["code"] == "FIL0003")
+    assert "нет" in item["why"] and item["org"] == 1 and item["status"] == "todo"           # the banner can say why it waits
+    admin.post("/api/tasks/by-codes", json={"codes": "FIL0004"})
+    admin.post("/api/sync/export?source=z&fill=1", content=export([row("FIL0004", PRIMARY, "Fill Person", "когда-нибудь")]), headers=h)       # the row is there, the term cannot be read
+    item4 = next(x for x in admin.get("/api/tasks-pending").json()["items"] if x["code"] == "FIL0004")
+    assert "прочитать дату" in item4["why"]                                                                                            # the reason is the row's, not «not in the list»
+    d = connect(); d.execute("DELETE FROM tasks WHERE code IN ('FIL0002','FIL0003','FIL0004')"); d.commit(); d.close()

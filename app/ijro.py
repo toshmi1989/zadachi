@@ -15,7 +15,7 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 
 from . import tasks
-from .db import STATUSES, TZ, audit, now, setting, today
+from .db import STATUSES, TZ, audit, now, put_settings, setting, today
 
 SECTIONS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ijro_sections.json"), encoding="utf-8"))
 SECTION_BY_ID = {s["id"]: s for s in SECTIONS["sections"]}
@@ -802,10 +802,11 @@ def fill_pending(c, data: bytes, filename: str, user_id: int | None) -> dict:
         return {"filled": 0, "pending": []}
     raw = [r for r in site_import._read_rows(data) if str(r["code"]).upper() in want]
     if not raw:
+        _note_fill(c, want, set(), {})
         return {"filled": 0, "pending": sorted(want)}
     for r in raw:
         r["code"] = str(r["code"]).upper()
-    rows, warnings, _report = site_import.read_rows(c, raw, None, None, None, False, False, False, None, None)      # no filters: these codes were asked for by a person; the organization is found from the department
+    rows, warnings, _report = site_import.read_rows(c, raw, None, None, None, False, False, False, None, None, nodate_ok=True)      # no filters: these codes were asked for by a person; the organization is found from the department; a task without a term is filled without one
     by_group: dict[tuple, list] = {}
     for r in rows:                                          # each row says which group it is (main, co-executor, the Cabinet's other kinds) and which organization: the waiting task joins both
         by_group.setdefault((r.get("scope") or "main", r.get("org", 1)), []).append(r)
@@ -815,7 +816,47 @@ def fill_pending(c, data: bytes, filename: str, user_id: int | None) -> dict:
         importer.apply(c, rs, warnings, filename or "fill.xlsx", user_id, False, mode="base", overwrite=True, scope=sc, org=org)
     tasks.rehome(c)
     left = pending_codes(c)
+    seen = {r["code"] for r in raw}
+    why = {}
+    for code in left:
+        if code in seen:                                                  # the code IS in this file, and yet the task did not get its data: say why
+            w = [x.split(": ", 1)[1] for x in warnings if x.startswith(code + ":")]
+            why[code] = w[0] if w else "строка в списке сайта есть, но данные из неё не применились"
+    _note_fill(c, set(left), seen, why)
     return {"filled": len(want) - len(left), "pending": left}
+
+
+def _note_fill(c, left: set, seen: set, why: dict) -> None:
+    """What the last looks into the site's lists said about each task that still waits (shown to the administrator): the code is not in the lists the script downloads, or its row
+    is there and could not be used (and why). A reason found in a row is not replaced by «not in the file» of the next file of the same run."""
+    try:
+        r0 = c.execute("SELECT value FROM settings WHERE key='fill_report'").fetchone()
+        rep = json.loads(r0["value"]) if r0 else {}
+    except ValueError:
+        rep = {}
+    t = now()
+    out = {}
+    for code in left:
+        old = rep.get(code) or {}
+        if code in why:
+            out[code] = {"why": why[code], "kind": "row", "at": t}
+        elif old.get("kind") == "row" and old.get("at", "") >= _ago(30):
+            out[code] = old
+        else:
+            out[code] = {"why": "в списках сайта, которые скачал скрипт, этого кода нет (проверьте код; возможно, задача числится за другой организацией или другим видом документа)", "kind": "absent", "at": t}
+    put_settings(c, {"fill_report": json.dumps(out, ensure_ascii=False)})
+
+
+def pending_info(c, org: int | None = None) -> list[dict]:
+    """The tasks that wait for their data, each with where it sits in the editor (organization, group, status: a view of another organization or group does not show it) and the reason it is not filled."""
+    try:
+        r0 = c.execute("SELECT value FROM settings WHERE key='fill_report'").fetchone()
+        rep = json.loads(r0["value"]) if r0 else {}
+    except ValueError:
+        rep = {}
+    q = "SELECT t.code, t.org_id, t.scope, t.status, o.num AS onum, o.name AS oname FROM tasks t LEFT JOIN orgs o ON o.id=t.org_id WHERE t.manual=2 AND t.text=''" + (" AND t.org_id=?" if org else "") + " ORDER BY t.id"
+    return [{"code": r["code"], "org": r["org_id"], "org_name": f"{r['onum']} · {r['oname']}" if r["oname"] else str(r["org_id"]), "scope": r["scope"], "status": r["status"],
+             "why": (rep.get(r["code"]) or {}).get("why", "")} for r in c.execute(q, (org,) if org else ())]
 
 
 # ---------------------------------------------------------------- tasks the site no longer lists as ours

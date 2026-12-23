@@ -175,7 +175,7 @@ def read(c, data: bytes, due_from: str | None, due_to: str | None, ours_out: set
 
 
 def read_rows(c, raw_all: list[dict], due_from: str | None, due_to: str | None, ours_out: set | None = None, by_dept: bool = True, by_exec: bool = True,
-              by_kind: bool = True, scope: str | None = None, org: int | None = 1) -> tuple[list[dict], list[str], dict]:
+              by_kind: bool = True, scope: str | None = None, org: int | None = 1, nodate_ok: bool = False) -> tuple[list[dict], list[str], dict]:
     """The same for rows that are already read: the rows of SEVERAL files (one list per section) are one base, so they are judged together.
     Which rows are taken is chosen by three independent filters (each can be switched off when the person has already selected the rows):
       by_dept - only the departments that are in the structure (or were matched to it by the person); a row of an employee we already know is taken as well;
@@ -273,8 +273,9 @@ def read_rows(c, raw_all: list[dict], due_from: str | None, due_to: str | None, 
             ours_out.add(r["code"])                                  # ours by department, role and kind, whatever the term is (the first organization: the lists of the script are its own)
         due, prob = parse_date(r["due"])
         if prob or not due:
-            warnings.append(f"{r['code']}: срок — {prob or 'пусто'}; строка пропущена")
-            continue
+            if not (nodate_ok and not prob):                                   # a task that was asked for by its code may have no term on the site: it is filled without one
+                warnings.append(f"{r['code']}: срок — {prob or 'пусто'}; строка пропущена")
+                continue
         if (lo and due < lo) or (hi and due > hi):
             skipped["window"] += 1
             continue

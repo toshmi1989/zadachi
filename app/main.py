@@ -573,10 +573,10 @@ def api_tasks_pending(request: Request):
     c = connect()
     try:
         org = request.query_params.get("org")
-        codes = ijro.pending_codes(c, int(org) if org and org.isdigit() else None)
+        items = ijro.pending_info(c, int(org) if org and org.isdigit() else None)
     finally:
         c.close()
-    return {"count": len(codes), "codes": codes[:50]}
+    return {"count": len(items), "codes": [x["code"] for x in items][:50], "items": items[:50]}
 
 
 @app.delete("/api/tasks/{task_id}")
